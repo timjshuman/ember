@@ -569,7 +569,6 @@ console.log("\n[16] Survive & cull goals");
     g.player.weaponPower = 99;
     g.levelKills = count - 1;
     g.monsters = [];
-    g.map.exit = undefined;
     const dirs = [
       [1, 0],
       [-1, 0],
