@@ -369,8 +369,6 @@ export interface GameState {
   goalDeferred: boolean;
   /** dots remaining to collect on the bonus pac-man level (see bonusPacman goal) */
   bonusDotTotal?: number;
-  /** champion replay: multiply enemy HP and outgoing damage (default 1) */
-  enemyScale?: number;
 }
 
 // ── Player actions (input intents) ──────────────────────────────────────────

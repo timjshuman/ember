@@ -66,16 +66,6 @@ Find the way up. Move.`,
   gradient: BIOME_GRADIENT.dungeon,
 };
 
-export const CHAMPION = {
-  title: "Champion",
-  body: `The last spirit fades. The Ultimate Staff thrums in your grip — creation and ruin bound to a single will.
-
-You stand as the ultimate champion of Veldrin. No crown was ever forged for what you have become, yet every hall, pass, and wood knows it: with this staff, you could rule the world.
-
-THE REALM IS YOURS.`,
-  gradient: G_THRONE,
-};
-
 export const VICTORY = {
   title: "Dawn",
   body: `Malachar's crown cracks. The dark that poured from him pulls back like a held breath released, and the Ember of Dawn re-forms in the air, whole and blazing.

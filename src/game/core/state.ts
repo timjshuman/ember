@@ -1,8 +1,7 @@
 import type { GameState, PlayerState } from "./types";
 import { CONFIG } from "@/content/config";
 import { ITEMS, CHEST_KEY_ID } from "@/content/items";
-import { MONSTERS, ELITE } from "@/content/monsters";
-import type { EliteKind } from "./types";
+import { MONSTERS } from "@/content/monsters";
 import { LEVELS, MAIN_LEVEL_COUNT } from "@/content/levels";
 import { classDef, DEFAULT_CLASS_ID } from "@/content/classes";
 import { generateLevel } from "./map/generate";
@@ -86,32 +85,10 @@ export function recomputeFOV(state: GameState): void {
  * coins, and lives from the previous level; HP is refilled (a rest between
  * levels). Death-restart uses `entryPlayer` instead (see actions).
  */
-/** Max HP for a spawned monster, including elite and champion-run scaling. */
-export function scaledMonsterHp(
-  defId: string,
-  elite: EliteKind | undefined,
-  enemyScale = 1
-): number {
-  const def = MONSTERS[defId];
-  let hp = def.maxHp;
-  if (elite) hp = Math.round(hp * ELITE[elite].hpMult);
-  if (enemyScale <= 1) return hp;
-  return Math.max(1, Math.ceil(hp * enemyScale));
-}
-
-function applyEnemyScale(state: GameState): void {
-  const scale = state.enemyScale ?? 1;
-  if (scale <= 1) return;
-  for (const m of state.monsters) {
-    m.hp = scaledMonsterHp(m.defId, m.elite, scale);
-  }
-}
-
 export function beginLevel(
   masterSeed: string,
   levelIndex: number,
-  player: PlayerState,
-  enemyScale = 1
+  player: PlayerState
 ): GameState {
   const config = LEVELS[levelIndex];
   const data = generateLevel(config, levelIndex, masterSeed);
@@ -153,9 +130,7 @@ export function beginLevel(
     goalDone: false,
     goalDeferred: false,
     bonusDotTotal: data.dotTotal ?? 0,
-    enemyScale,
   };
-  applyEnemyScale(state);
   maybeSpawnShoeMan(state, levelIndex);
   recomputeFOV(state);
   return state;
@@ -208,7 +183,7 @@ function maybeSpawnShoeMan(state: GameState, levelIndex: number): void {
     defId: "shoe_man",
     x: i % map.width,
     y: Math.floor(i / map.width),
-    hp: scaledMonsterHp("shoe_man", undefined, state.enemyScale ?? 1),
+    hp: MONSTERS.shoe_man.maxHp,
     state: "idle",
     lostTurns: 0,
   });

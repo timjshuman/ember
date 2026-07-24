@@ -11,13 +11,12 @@ import type {
 import type { GameEvent } from "@/game/core/events";
 import { Rng } from "@/game/core/rng";
 import { idx, isWalkable, chebyshev, inBounds, tileAt } from "@/game/core/grid";
-import { recomputeFOV, recomputeLight, scaledMonsterHp } from "@/game/core/state";
+import { recomputeFOV, recomputeLight } from "@/game/core/state";
 import { equipWeapon, equipArmor, addToBag, removeOneFromBag, giveItem } from "@/game/core/inventory";
 import { isGoalComplete, goalConfigFor } from "@/game/core/goals";
 import {
   playerAttackDamage,
   monsterAttackDamage,
-  scaleEnemyDamage,
   wardMitigate,
   mitigate,
 } from "@/game/core/combat";
@@ -216,10 +215,7 @@ function explodeOnDeath(state: GameState, m: MonsterInstance, events: GameEvent[
   const p = state.player;
   events.push({ kind: "blast", x: m.x, y: m.y, radius: 1 });
   if (chebyshev(p.x, p.y, m.x, m.y) <= 1) {
-    const dmg = wardMitigate(
-      p,
-      scaleEnemyDamage(CONFIG.eliteExplodeDamage, state.enemyScale ?? 1)
-    );
+    const dmg = wardMitigate(p, CONFIG.eliteExplodeDamage);
     p.hp -= dmg;
     events.push({ kind: "hit", x: p.x, y: p.y });
     events.push({ kind: "damage", x: p.x, y: p.y, amount: dmg, toPlayer: true });
@@ -539,12 +535,7 @@ function resolveMonsterAttack(
   events: GameEvent[],
   rng: Rng
 ) {
-  const dmg = monsterAttackDamage(
-    def,
-    state.player,
-    eliteMod(m)?.dmgBonus ?? 0,
-    state.enemyScale ?? 1
-  );
+  const dmg = monsterAttackDamage(def, state.player, eliteMod(m)?.dmgBonus ?? 0);
   events.push({ kind: "hit", x: state.player.x, y: state.player.y });
   const toPlayer = soakWithPet(state, dmg, events); // a pet takes the blow first
   if (toPlayer <= 0) {
@@ -1377,8 +1368,10 @@ function rangedAttack(
   rng: Rng
 ) {
   const bonus = eliteMod(m)?.dmgBonus ?? 0;
-  const raw = scaleEnemyDamage((def.rangedDmg ?? def.dmg) + bonus, state.enemyScale ?? 1);
-  const dmg = mitigate(state.player, Math.max(1, raw - state.player.armorReduction));
+  const dmg = mitigate(
+    state.player,
+    Math.max(1, (def.rangedDmg ?? def.dmg) + bonus - state.player.armorReduction)
+  );
   events.push({
     kind: "projectile",
     from: { x: m.x, y: m.y },
@@ -1472,8 +1465,7 @@ function resolveBarrage(state: GameState, events: GameEvent[]) {
   }
   state.barrage = [];
   if (struck) {
-    const raw = scaleEnemyDamage(CONFIG.lich.barrageDamage, state.enemyScale ?? 1);
-    const dmg = wardMitigate(p, Math.max(2, raw - p.armorReduction));
+    const dmg = wardMitigate(p, Math.max(2, CONFIG.lich.barrageDamage - p.armorReduction));
     p.hp -= dmg;
     events.push({ kind: "damage", x: p.x, y: p.y, amount: dmg, toPlayer: true });
     msg(events, `Dark fire crashes down on you for ${dmg}!`);
@@ -1503,7 +1495,7 @@ function lichSummon(
       defId: chosen,
       x: s % w,
       y: Math.floor(s / w),
-      hp: scaledMonsterHp(chosen, undefined, state.enemyScale ?? 1),
+      hp: mdef.maxHp,
       state: "chase", // they rise already hunting
     });
     n++;
@@ -1713,7 +1705,7 @@ function spawnWave(state: GameState, rng: Rng, count: number, cap: number): numb
       defId: chosen,
       x,
       y,
-      hp: scaledMonsterHp(chosen, undefined, state.enemyScale ?? 1),
+      hp: def.maxHp,
       state: "chase", // they already know where you are
     });
     spawned++;

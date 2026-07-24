@@ -26,8 +26,6 @@ export const CONFIG = {
   sneakMultiplier: 2,
   /** damage a volatile elite's death-burst deals to an adjacent player */
   eliteExplodeDamage: 6,
-  /** champion replay after the secret maze: enemy HP + damage multiplier */
-  championEnemyScale: 2,
   /** melee bumps needed to smash open a cracked wall (knockback breaks instantly) */
   crackedWallToughness: 4,
   /** cap on persistent floor decals per level (drops oldest beyond this) */

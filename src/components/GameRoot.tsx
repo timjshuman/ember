@@ -18,7 +18,6 @@ import ClassSelect from "@/components/screens/ClassSelect";
 import Narration from "@/components/screens/Narration";
 import Shop from "@/components/screens/Shop";
 import GameOver from "@/components/screens/GameOver";
-import Champion from "@/components/screens/Champion";
 import Victory from "@/components/screens/Victory";
 import PauseModal from "@/components/overlays/PauseModal";
 import HelpModal from "@/components/overlays/HelpModal";
@@ -90,7 +89,7 @@ export default function GameRoot() {
       setMusicIntensity(dangerIntensity(s)); // adaptive: bed reacts to danger
       if (s.mode === "shop") return void playMusic("shop");
       if (s.mode === "gameover") return void playMusic("death");
-      if (s.mode === "victory" || s.mode === "champion") return void playMusic("victory");
+      if (s.mode === "victory") return void playMusic("victory");
       if (s.mode === "splash" || s.mode === "classSelect")
         return void playMusic("title");
       const biome = s.game ? LEVELS[s.game.currentLevel].biome : null;
@@ -158,7 +157,6 @@ export default function GameRoot() {
       {mode === "shop" && <Shop />}
       {mode === "gameover" && <GameOver />}
       {mode === "victory" && <Victory />}
-      {mode === "champion" && <Champion />}
       {mode === "paused" && <PauseModal />}
       {mode === "inventory" && <InventoryModal />}
       {mode === "help" && <HelpModal />}

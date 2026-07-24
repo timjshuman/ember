@@ -2,7 +2,7 @@
 // Run with: npx tsx verify-core.mts   — deleted after verification.
 import { generateLevel } from "@/game/core/map/generate";
 import { LEVELS, MAIN_LEVEL_COUNT, isBonusLevel } from "@/content/levels";
-import { createPlayer, beginLevel, recomputeLight, clonePlayer, scaledMonsterHp, SHOE_MAN_PER_RUN, SHOE_MAN_MIN_LEVEL, SHOE_MAN_MIN_SPAWNS } from "@/game/core/state";
+import { createPlayer, beginLevel, recomputeLight, clonePlayer, SHOE_MAN_PER_RUN, SHOE_MAN_MIN_LEVEL, SHOE_MAN_MIN_SPAWNS } from "@/game/core/state";
 import { resolveTurn } from "@/game/core/actions";
 import { Rng } from "@/game/core/rng";
 import { isGoalComplete } from "@/game/core/goals";
@@ -2258,22 +2258,6 @@ console.log("\n[42] Hidden bonus pac-man maze");
     "Ultimate Staff is not sold in the Wayfarer's Cache",
     !Object.values(SHOP_TIERS).some((tier) => tier.some((e) => e.itemId === "w_ultimate"))
   );
-
-  {
-    const g = beginLevel("champ-scale", 0, createPlayer(), CONFIG.championEnemyScale);
-    const sk = g.monsters[0];
-    check("champion run spawns monsters", !!sk);
-    check(
-      "champion run doubles monster HP",
-      !!sk &&
-        sk.hp === scaledMonsterHp(sk.defId, sk.elite, CONFIG.championEnemyScale)
-    );
-    check(
-      "champion run doubles monster melee damage",
-      monsterAttackDamage(MONSTERS.goblin, createPlayer(), 0, CONFIG.championEnemyScale) >
-        monsterAttackDamage(MONSTERS.goblin, createPlayer(), 0, 1)
-    );
-  }
 }
 
 console.log(`\n${failures === 0 ? "ALL CHECKS PASSED ✓" : `${failures} CHECK(S) FAILED ✗`}`);

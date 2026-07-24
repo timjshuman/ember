@@ -46,8 +46,7 @@ export type UIMode =
   | "riddlePrompt"
   | "riddle"
   | "gameover"
-  | "victory"
-  | "champion";
+  | "victory";
 
 export interface TargetingData {
   /** "firebomb" throws the potion `defId`; "ranged" fires the equipped bow;
@@ -170,8 +169,6 @@ export interface GameStore {
   finishLevelSplash: () => void;
   /** from the victory screen — enter the hidden pac-man bonus level */
   enterBonusLevel: () => void;
-  /** champion screen — restart at level 1 with inventory, harder foes */
-  startChampionRun: () => void;
   useBagSlot: (n: number) => void;
 
   // persistence
@@ -302,7 +299,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
       clearSave();
       set({
         game: { ...game },
-        mode: "champion",
+        mode: "victory",
         hasSave: false,
         saveInfo: null,
         runResult: makeRunResult(game, true),
@@ -474,12 +471,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
       if (!game || !bonusOfferAvailable || !rng) return;
       playSfx("uiSelect");
       const nextIdx = MAIN_LEVEL_COUNT;
-      const ng = beginLevel(
-        game.masterSeed,
-        nextIdx,
-        clonePlayer(game.player),
-        game.enemyScale ?? 1
-      );
+      const ng = beginLevel(game.masterSeed, nextIdx, clonePlayer(game.player));
       ng.messageLog.push(
         "A hidden maze of spirits and golden motes stretches before you. Gather every dot, avoid the wanderers, and claim what waits at the center."
       );
@@ -489,35 +481,6 @@ export const gameStore = createStore<GameStore>((set, get) => {
         bonusOfferAvailable: false,
         runResult: null,
         narration: null,
-      });
-      get().persist();
-    },
-
-    startChampionRun: () => {
-      const { game, rng } = get();
-      if (!game || !rng) return;
-      playSfx("uiSelect");
-      const player = clonePlayer(game.player);
-      player.shoeManSpawns = 0;
-      player.usedRiddles = [];
-      player.kills = 0;
-      player.totalTurns = 0;
-      player.goldEarned = 0;
-      const ng = beginLevel(
-        game.masterSeed,
-        0,
-        player,
-        CONFIG.championEnemyScale
-      );
-      ng.messageLog.push(
-        "You descend again, the Ultimate Staff in hand. The realm trembles — every foe now fights with doubled fury."
-      );
-      set({
-        game: ng,
-        mode: "levelSplash",
-        runResult: null,
-        narration: null,
-        bonusOfferAvailable: false,
       });
       get().persist();
     },
@@ -636,12 +599,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
           } else {
             const player = clonePlayer(game!.player);
             const nextIdx = completed + 1;
-            const ng = beginLevel(
-              game!.masterSeed,
-              nextIdx,
-              player,
-              game!.enemyScale ?? 1
-            );
+            const ng = beginLevel(game!.masterSeed, nextIdx, player);
             if (LEVELS[nextIdx]?.bonus) {
               ng.messageLog.push(
                 "A hidden maze of spirits and golden motes stretches before you. Gather every dot, avoid the wanderers, and claim what waits at the center."
@@ -659,12 +617,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
         case "restartLevel": {
           const player = clonePlayer(game!.entryPlayer);
           player.lives = game!.player.lives; // keep the decremented life count
-          const ng = beginLevel(
-            game!.masterSeed,
-            game!.currentLevel,
-            player,
-            game!.enemyScale ?? 1
-          );
+          const ng = beginLevel(game!.masterSeed, game!.currentLevel, player);
           set({
             game: ng,
             mode: isBonusLevel(game!.currentLevel) ? "playing" : "levelSplash",
@@ -730,12 +683,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
     leaveShop: () => {
       const game = get().game!;
       const player = clonePlayer(game.player);
-      const ng = beginLevel(
-        game.masterSeed,
-        game.currentLevel + 1,
-        player,
-        game.enemyScale ?? 1
-      );
+      const ng = beginLevel(game.masterSeed, game.currentLevel + 1, player);
       set({ game: ng, mode: "levelSplash", shopPurchases: {}, traderShop: false });
     },
 
@@ -870,7 +818,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
         clearSave();
         set({
           game: { ...game },
-          mode: isBonusLevel(game.currentLevel) ? "champion" : "victory",
+          mode: "victory",
           hasSave: false,
           saveInfo: null,
           runResult: makeRunResult(game, true),
@@ -878,12 +826,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
         });
         return;
       }
-      const ng = beginLevel(
-        game.masterSeed,
-        next,
-        clonePlayer(game.player),
-        game.enemyScale ?? 1
-      );
+      const ng = beginLevel(game.masterSeed, next, clonePlayer(game.player));
       set({
         game: ng,
         mode: isBonusLevel(next) ? "playing" : "levelSplash",
@@ -1133,9 +1076,6 @@ export const gameStore = createStore<GameStore>((set, get) => {
             get().acceptRiddlePrompt(); // Enter = "yes", pose a riddle
           } else if (mode === "riddle") {
             if (get().riddleOutcome) get().closeRiddle(); // Enter dismisses result
-          } else if (mode === "champion") {
-            playSfx("uiSelect");
-            get().startChampionRun();
           } else if (mode === "victory") {
             playSfx("uiSelect");
             if (get().bonusOfferAvailable) get().enterBonusLevel();
@@ -1166,9 +1106,6 @@ export const gameStore = createStore<GameStore>((set, get) => {
           } else if (mode === "shop" && get().traderShop) {
             playSfx("uiBack");
             get().exitTrader();
-          } else if (mode === "champion") {
-            playSfx("uiBack");
-            get().quitToTitle();
           } else if (mode === "victory" && get().bonusOfferAvailable) {
             playSfx("uiBack");
             get().quitToTitle();
