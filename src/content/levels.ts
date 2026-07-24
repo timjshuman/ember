@@ -39,6 +39,8 @@ export const LEVELS: LevelConfig[] = [
     doorCount: 2,
     forageCount: 3,
     goal: { type: "reachLocation" },
+    intro:
+      "DAMP STONE CORRIDORS. RATS SKITTER IN THE DARK. FIND THE STAIRS UP.",
     narration:
       "You haul yourself out of the pit into cold night air. No stars — only a black wall of trees ahead, whispering. The Blackwood. Somewhere in it lies the path the dead don't want you to find.",
     shopTier: 1,
@@ -71,6 +73,8 @@ export const LEVELS: LevelConfig[] = [
     waterCount: 10,
     forageCount: 6,
     goal: { type: "collectX", questTag: "moonstone", count: 3 },
+    intro:
+      "THE CURSED BLACKWOOD. NO MOON. GATHER THREE MOONSTONE SHARDS.",
     narration:
       "The three shards flare as one, and a silver thread pulls you downward — toward a reek of rot and black standing water. The Mire. Whatever the dead are guarding, the only path runs through it.",
     shopTier: 2,
@@ -106,6 +110,8 @@ export const LEVELS: LevelConfig[] = [
     eliteChance: 0.1,
     altarCount: 1,
     goal: { type: "reachLocation" },
+    intro:
+      "BLACK WATER AND POISON FANGS. CROSS THE STINKING MIRE.",
     narration:
       "You drag onto the last stone of the causeway, mud to the knee, and the air turns suddenly cold and clean. Ahead the ground climbs into ice and bare rock — the Frostspine Pass — and something enormous is breathing on the wind.",
     shopTier: 3,
@@ -137,6 +143,8 @@ export const LEVELS: LevelConfig[] = [
     forageCount: 5,
     eliteChance: 0.12,
     goal: { type: "killTarget", monsterId: "frost_troll" },
+    intro:
+      "ICE WINDS HOWL ON THE PASS. SLAY THE FROST TROLL ON THE BRIDGE.",
     narration:
       "Gorm topples off the bridge into the white below, and the way is open. Across the chasm the gates of Blackhall Castle loom — iron and old bone — and their wardens have already seen you.",
     shopTier: 4,
@@ -172,6 +180,8 @@ export const LEVELS: LevelConfig[] = [
     eliteChance: 0.15,
     altarCount: 1,
     goal: { type: "killCount", count: 8 },
+    intro:
+      "BLACKHALL'S IRON GATE. WARDENS PATROL. CULL EIGHT OF THE DEAD.",
     narration:
       "The last of the gate's wardens falls and the portcullis grinds upward on rusted chains. Beyond spreads the great hall of Blackhall — cold, vast, and thick with the castle's restless dead.",
     shopTier: 5,
@@ -208,6 +218,8 @@ export const LEVELS: LevelConfig[] = [
     eliteChance: 0.15,
     altarCount: 2,
     goal: { type: "collectX", questTag: "sigil", count: 3 },
+    intro:
+      "VAST HALLS ECHO WITH UNDEATH. FIND THREE DUSK-SIGILS.",
     narration:
       "The three dusk-sigils lock into the crypt door and it swings inward on a breath of grave-air. Down there, the last kings hid the one blade that can still cut the night: the Sunblade.",
     shopTier: 6,
@@ -244,6 +256,8 @@ export const LEVELS: LevelConfig[] = [
     eliteChance: 0.18,
     altarCount: 1,
     goal: { type: "findItem", questTag: "sunblade" },
+    intro:
+      "FLOODED TOMBS BELOW THE CASTLE. RECOVER THE SUNBLADE.",
     narration:
       "Your hand closes on the Sunblade and warmth floods your arm for the first time in days. There is no way up but the ramparts — open to the dead sky, and to whatever wheels across it.",
     shopTier: 7,
@@ -276,6 +290,8 @@ export const LEVELS: LevelConfig[] = [
     eliteChance: 0.2,
     altarCount: 1,
     goal: { type: "survive", turns: 40 },
+    intro:
+      "OPEN SKY. DEAD ASSAULT THE WALLS. HOLD FORTY TURNS.",
     narration:
       "You hold the ramparts until the assault breaks and the wind finally dies to nothing. A single black door stands open ahead — the antechamber of the throne — and Malachar's Herald waits before it, wreathed in cold fire.",
     shopTier: 8,
@@ -309,6 +325,8 @@ export const LEVELS: LevelConfig[] = [
     forageCount: 1,
     eliteChance: 0.2,
     goal: { type: "killTarget", monsterId: "herald" },
+    intro:
+      "MALACHAR'S HERALD GUARDS THE THRONE DOOR. DESTROY HIM.",
     narration:
       "The Herald falls to ash and the black door yields. Beyond, a stair of black marble climbs to the Throne of Dusk. Malachar is waiting. End this.",
     shopTier: 9,
@@ -337,11 +355,42 @@ export const LEVELS: LevelConfig[] = [
     trapCount: 2,
     doorCount: 2,
     goal: { type: "killTarget", monsterId: "lich" },
+    intro:
+      "THE THRONE OF DUSK. MALACHAR WAITS. END THE NIGHT.",
     // Final level: this narration is unused for transition (the Victory screen
     // shows VICTORY.body instead), but kept for completeness.
     narration: "The last of the dark drains from the hall.",
     shopTier: null,
   },
+  // ── Hidden bonus (never listed on splash / stage screens) ─────────────────
+  {
+    id: "spirit_maze",
+    title: "The Spirit Maze",
+    bonus: true,
+    biome: "crypt",
+    palette: { wall: "#4a3a6e", floor: "#1a1528", accent: "#ffd24d" },
+    mapWidth: 29,
+    mapHeight: 19,
+    generator: "pacman",
+    monsterBudget: 0,
+    spawnTable: [],
+    turnLimit: 600,
+    itemDropCount: 0,
+    dropTable: [],
+    coinRichness: 0,
+    baseLightRadius: 10,
+    goal: { type: "bonusPacman" },
+    intro: "",
+    narration: "",
+    shopTier: null,
+  },
 ];
+
+/** Levels shown to the player (bonus levels are omitted). */
+export const MAIN_LEVEL_COUNT = LEVELS.filter((l) => !l.bonus).length;
+
+export function isBonusLevel(index: number): boolean {
+  return LEVELS[index]?.bonus === true;
+}
 
 export const LEVEL_COUNT = LEVELS.length;

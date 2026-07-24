@@ -8,6 +8,7 @@ const ROWS: [string, string][] = [
   [".  or  Space", "Wait one turn"],
   ["f", "Fire the equipped bow (aim, then Enter)"],
   ["c", "Close an adjacent open door (bump a shut door to open it)"],
+  ["", "Find the Iron Key and bump the treasure chest (D) for +2 max HP"],
   ["i", "Open inventory"],
   ["1 – 9", "In inventory: use / equip a bag item by slot"],
   ["p  or  Esc", "Pause"],

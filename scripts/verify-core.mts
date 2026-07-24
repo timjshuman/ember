@@ -1,18 +1,19 @@
 // Temporary end-to-end verification of the pure game engine (no DOM).
 // Run with: npx tsx verify-core.mts   — deleted after verification.
 import { generateLevel } from "@/game/core/map/generate";
-import { LEVELS } from "@/content/levels";
-import { createPlayer, beginLevel, recomputeLight } from "@/game/core/state";
+import { LEVELS, MAIN_LEVEL_COUNT, isBonusLevel } from "@/content/levels";
+import { createPlayer, beginLevel, recomputeLight, clonePlayer, scaledMonsterHp, SHOE_MAN_PER_RUN, SHOE_MAN_MIN_LEVEL, SHOE_MAN_MIN_SPAWNS } from "@/game/core/state";
 import { resolveTurn } from "@/game/core/actions";
 import { Rng } from "@/game/core/rng";
 import { isGoalComplete } from "@/game/core/goals";
+import { playerPower, powerBaseline, powerBaselines, levelThreat } from "@/game/core/power";
 import { idx, isWalkable, isTransparent, tileAt, chebyshev } from "@/game/core/grid";
 import { monsterAttackDamage, mitigate } from "@/game/core/combat";
 import { STATUS } from "@/game/core/status";
 import { applyAltar } from "@/game/core/altar";
 import { MONSTERS, ELITE } from "@/content/monsters";
-import { ITEMS, sellPrice } from "@/content/items";
-import { giveItem, equipWeapon } from "@/game/core/inventory";
+import { ITEMS, sellPrice, CHEST_KEY_ID, SHOP_TIERS } from "@/content/items";
+import { giveItem, equipWeapon, addToBag } from "@/game/core/inventory";
 import { CONFIG } from "@/content/config";
 import type { GameMap, Pos } from "@/game/core/types";
 
@@ -203,9 +204,47 @@ console.log("\n[5] Level 3 killTarget goal");
   const game = beginLevel("kill-seed", idx3, player);
   const boss = game.monsters.find((m) => m.isGoalTarget);
   check("boss (isGoalTarget) placed", !!boss && boss.defId === "frost_troll");
+  check("no exit while the guardian lives", !game.map.exit);
   check("goal incomplete while boss alive", !isGoalComplete(game));
-  game.monsters = game.monsters.filter((m) => !m.isGoalTarget);
-  check("goal complete once boss removed", isGoalComplete(game));
+
+  // Kill Gorm via a resolveTurn blow so awardKill places the exit on his tile.
+  const g = beginLevel("kill-exit", idx3, createPlayer());
+  g.player.maxHp = 999;
+  g.player.hp = 999;
+  g.player.weaponPower = 99;
+  const target = g.monsters.find((m) => m.isGoalTarget)!;
+  const deathX = target.x;
+  const deathY = target.y;
+  // clear other foes and put the player adjacent so a bump can land
+  g.monsters = [target];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const;
+  let nextTo = false;
+  for (const [dx, dy] of dirs) {
+    const nx = deathX + dx;
+    const ny = deathY + dy;
+    if (isWalkable(g.map, nx, ny)) {
+      g.player.x = nx;
+      g.player.y = ny;
+      nextTo = true;
+      break;
+    }
+  }
+  target.hp = 1;
+  const res = resolveTurn(g, { type: "move", dx: deathX - g.player.x, dy: deathY - g.player.y }, new Rng(1));
+  check("killing the guardian completes the goal", nextTo && !!res.goalComplete);
+  check(
+    "exit opens on the guardian's death tile",
+    !!g.map.exit && g.map.exit.x === deathX && g.map.exit.y === deathY
+  );
+  check(
+    "death tile is marked as exit terrain",
+    tileAt(g.map, deathX, deathY) === "exit"
+  );
 }
 
 // ─── 6. findItem goal (Level 4 — Sunblade) ──────────────────────────────────
@@ -241,7 +280,7 @@ console.log("\n[8] Connectivity: player can reach every objective");
   let checked = 0;
   let unreachable = 0;
   for (const seed of seeds) {
-    for (let li = 0; li < LEVELS.length; li++) {
+    for (let li = 0; li < MAIN_LEVEL_COUNT; li++) {
       const g = beginLevel(seed, li, createPlayer());
       const from: Pos = { x: g.player.x, y: g.player.y };
       for (const it of g.items) {
@@ -261,7 +300,7 @@ console.log("\n[8] Connectivity: player can reach every objective");
     }
   }
   check(
-    `all objectives reachable across ${seeds.length} seeds × ${LEVELS.length} levels`,
+    `all objectives reachable across ${seeds.length} seeds × ${MAIN_LEVEL_COUNT} levels`,
     unreachable === 0,
     `(${unreachable}/${checked} unreachable)`
   );
@@ -517,8 +556,54 @@ console.log("\n[16] Survive & cull goals");
   const count = (LEVELS[ci].goal as { count: number }).count;
   const g2 = beginLevel("cull-seed", ci, createPlayer());
   check("cull incomplete at start", !isGoalComplete(g2));
+  check("no exit while the cull is unfinished", !g2.map.exit);
   g2.levelKills = count;
   check("cull completes at the kill count", isGoalComplete(g2));
+
+  // The kill that finishes the count opens the exit on that corpse, and the
+  // store will offer the same yes/no leave prompt as other deferred goals.
+  {
+    const g = beginLevel("cull-exit", ci, createPlayer());
+    g.player.maxHp = 999;
+    g.player.hp = 999;
+    g.player.weaponPower = 99;
+    g.levelKills = count - 1;
+    g.monsters = [];
+    g.map.exit = undefined;
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ] as const;
+    let nx = g.player.x;
+    let ny = g.player.y;
+    let nextTo = false;
+    for (const [dx, dy] of dirs) {
+      const x = g.player.x + dx;
+      const y = g.player.y + dy;
+      if (isWalkable(g.map, x, y)) {
+        nx = x;
+        ny = y;
+        nextTo = true;
+        break;
+      }
+    }
+    g.monsters = [
+      { id: "cull", defId: "skeleton", x: nx, y: ny, hp: 1, state: "idle", lostTurns: 0 },
+    ];
+    const res = resolveTurn(
+      g,
+      { type: "move", dx: nx - g.player.x, dy: ny - g.player.y },
+      new Rng(11)
+    );
+    check("the finishing cull kill completes the goal", nextTo && !!res.goalComplete);
+    check(
+      "exit opens on the last culled enemy's death tile",
+      !!g.map.exit && g.map.exit.x === nx && g.map.exit.y === ny
+    );
+    check("death tile is marked as exit terrain", tileAt(g.map, nx, ny) === "exit");
+  }
 }
 
 // ─── 17. Monster loot drops ─────────────────────────────────────────────────
@@ -585,7 +670,7 @@ console.log("\n[18] Trap-free route to objectives");
   let bad = 0;
   let checked = 0;
   for (const seed of seeds) {
-    for (let li = 0; li < LEVELS.length; li++) {
+    for (let li = 0; li < MAIN_LEVEL_COUNT; li++) {
       const g = beginLevel(seed, li, createPlayer());
       const free = trapFree(g.map, { x: g.player.x, y: g.player.y });
       const objs: Pos[] = [];
@@ -599,7 +684,7 @@ console.log("\n[18] Trap-free route to objectives");
     }
   }
   check(
-    `every objective is reachable without crossing a trap (${seeds.length}×${LEVELS.length} levels)`,
+    `every objective is reachable without crossing a trap (${seeds.length}×${MAIN_LEVEL_COUNT} levels)`,
     bad === 0,
     `(${bad}/${checked} required a trap)`
   );
@@ -1176,7 +1261,7 @@ console.log("\n[28] No unreachable open areas");
   const seeds = ["u1", "u2", "u3", "u4", "u5", "cave", "abc", "777"];
   let orphans = 0;
   let openTiles = 0;
-  for (let li = 0; li < LEVELS.length; li++) {
+  for (let li = 0; li < MAIN_LEVEL_COUNT; li++) {
     for (const seed of seeds) {
       const g = beginLevel(seed, li, createPlayer());
       const w = g.map.width;
@@ -1207,7 +1292,7 @@ console.log("\n[28] No unreachable open areas");
     }
   }
   check(
-    `every open tile is reachable (${openTiles} tiles across ${seeds.length}×${LEVELS.length})`,
+    `every open tile is reachable (${openTiles} tiles across ${seeds.length}×${MAIN_LEVEL_COUNT})`,
     orphans === 0,
     `(${orphans} orphaned)`
   );
@@ -1866,6 +1951,329 @@ console.log("\n[38] Lose-interest (break contact to shake pursuers)");
   check("an alerted monster gives up once it can't detect you", chaseThenWait(0) === "idle");
   // still lit → keeps seeing you → stays on the hunt
   check("it stays chasing while it can still see you", chaseThenWait(8) === "chase");
+}
+
+// ─── 39. Treasure chest & key ───────────────────────────────────────────────
+console.log("\n[39] Treasure chest & key");
+{
+  let chestLevels = 0;
+  let keyLevels = 0;
+  for (const seed of ["chest-a", "chest-b", "chest-c", "chest-d"]) {
+    const g = beginLevel(seed, 0, createPlayer());
+    if (g.map.tiles.some((t) => t === "chest")) chestLevels++;
+    if (g.items.some((i) => i.defId === CHEST_KEY_ID)) keyLevels++;
+  }
+  check("each level spawns a locked chest", chestLevels === 4);
+  check("each level spawns a chest key pickup", keyLevels === 4);
+
+  const g = beginLevel("chest-a", 0, createPlayer());
+  const w = g.map.width;
+  const chestI = g.map.tiles.findIndex((t) => t === "chest");
+  check("chest exists on test level", chestI >= 0);
+  const cx = chestI % w;
+  const cy = Math.floor(chestI / w);
+  const dirs = [
+    [0, -1],
+    [0, 1],
+    [-1, 0],
+    [1, 0],
+  ] as const;
+  let px = cx;
+  let py = cy;
+  for (const [dx, dy] of dirs) {
+    const nx = cx + dx;
+    const ny = cy + dy;
+    if (isWalkable(g.map, nx, ny)) {
+      px = nx;
+      py = ny;
+      break;
+    }
+  }
+  g.player.x = px;
+  g.player.y = py;
+  const mdx = cx - px;
+  const mdy = cy - py;
+  const maxBefore = g.player.maxHp;
+  const r1 = resolveTurn(g, { type: "move", dx: mdx, dy: mdy }, new Rng(1));
+  check(
+    "locked chest refuses without the key",
+    tileAt(g.map, cx, cy) === "chest" && r1.tookTurn
+  );
+  check("a chest blocks movement", !isWalkable(g.map, cx, cy));
+  check("a chest blocks sight", !isTransparent(g.map, cx, cy));
+
+  addToBag(g.player, CHEST_KEY_ID);
+  const r2 = resolveTurn(g, { type: "move", dx: mdx, dy: mdy }, new Rng(2));
+  check(
+    "the key opens the chest for permanent max HP",
+    tileAt(g.map, cx, cy) === "floor" &&
+      g.player.maxHp === maxBefore + CONFIG.chestMaxHpBonus &&
+      r2.tookTurn
+  );
+  check("opening the chest consumes the key", !hasChestKey(g.player));
+
+  const g2 = beginLevel("chest-strip", 0, createPlayer());
+  addToBag(g2.player, CHEST_KEY_ID);
+  const g3 = beginLevel("chest-strip", 1, clonePlayer(g2.player));
+  check("unused keys don't carry to the next level", !g3.player.bag.some((b) => b.defId === CHEST_KEY_ID));
+}
+
+function hasChestKey(p: { bag: { defId: string }[] }) {
+  return p.bag.some((b) => b.defId === CHEST_KEY_ID);
+}
+
+// ─── 40. Per-level power baseline ───────────────────────────────────────────
+console.log("\n[40] Per-level power baseline");
+{
+  const baselines = powerBaselines();
+  // The recommended-power curve, level by level (with each level's raw threat).
+  for (let i = 0; i < LEVELS.length; i++) {
+    const cfg = LEVELS[i];
+    console.log(
+      `  · L${String(i + 1).padStart(2)} ${cfg.id.padEnd(16)} ` +
+        `baseline ${String(baselines[i]).padStart(3)}  (threat ${levelThreat(cfg).toFixed(0)})`
+    );
+  }
+
+  check("a baseline exists for every main level", baselines.length === MAIN_LEVEL_COUNT);
+  check(
+    "baselines never decrease across the run",
+    baselines.every((b, i) => i === 0 || b >= baselines[i - 1])
+  );
+  check("baselines rise from first to last level", baselines[baselines.length - 1] > baselines[0]);
+
+  // A fresh pick-a-class start should be able to meet level 1's bar.
+  const l1 = powerBaseline(0);
+  const warrior = playerPower(createPlayer("warrior"));
+  const pyro = playerPower(createPlayer("pyromancer"));
+  check("a Warrior start meets the level-1 baseline", warrior >= l1);
+  check("a Pyromancer start meets the level-1 baseline", pyro >= l1);
+
+  // More gear = more power (monotonic in the obvious inputs).
+  const base = createPlayer("wanderer");
+  const armored = clonePlayer(base);
+  armored.armorReduction += 2;
+  check("more armor raises power", playerPower(armored) > playerPower(base));
+  const stocked = clonePlayer(base);
+  addToBag(stocked, "p_gheal");
+  check("a potion in the bag raises power", playerPower(stocked) > playerPower(base));
+}
+
+// ─── 41. Shoe-Man random per-run spawn ─────────────────────────────────────
+console.log("\n[41] Shoe-Man random per-run spawn");
+{
+  const shoeLevel = SHOE_MAN_MIN_LEVEL - 1; // 0-based index of the first eligible level
+
+  // Never on levels before the minimum, regardless of seed.
+  let earlyLeak = false;
+  for (let li = 0; li < shoeLevel && !earlyLeak; li++) {
+    for (let s = 0; s < 40; s++) {
+      const g = beginLevel(`shoe-early-${li}-${s}`, li, createPlayer());
+      if (g.monsters.some((m) => m.defId === "shoe_man")) {
+        earlyLeak = true;
+        break;
+      }
+    }
+  }
+  check(`no Shoe-Man before level ${SHOE_MAN_MIN_LEVEL}`, !earlyLeak);
+
+  // Cap reached → never appears, regardless of seed.
+  const capped = createPlayer();
+  capped.shoeManSpawns = SHOE_MAN_PER_RUN;
+  let cappedLeak = false;
+  for (let s = 0; s < 40; s++) {
+    const g = beginLevel(`shoe-cap-${s}`, shoeLevel, clonePlayer(capped));
+    if (g.monsters.some((m) => m.defId === "shoe_man")) {
+      cappedLeak = true;
+      break;
+    }
+  }
+  check("no Shoe-Man once the per-run cap is reached", !cappedLeak);
+
+  // Under the cap, some seeds should roll a spawn; counter ticks up.
+  let spawned: ReturnType<typeof beginLevel> | null = null;
+  for (let s = 0; s < 200; s++) {
+    const g = beginLevel(`shoe-roll-${s}`, shoeLevel, createPlayer());
+    if (g.monsters.some((m) => m.defId === "shoe_man")) {
+      spawned = g;
+      break;
+    }
+  }
+  check("a Shoe-Man can spawn randomly under the cap", !!spawned);
+  check(
+    "a spawn increments the per-run counter",
+    !!spawned && spawned.player.shoeManSpawns === 1
+  );
+  check(
+    "the Shoe-Man doesn't spawn on the player",
+    !!spawned &&
+      !spawned.monsters.some(
+        (m) =>
+          m.defId === "shoe_man" &&
+          m.x === spawned!.player.x &&
+          m.y === spawned!.player.y
+      )
+  );
+
+  // Across a full run: at least the minimum, never above the cap.
+  let overCap = false;
+  let underMin = false;
+  for (let s = 0; s < 40 && !overCap; s++) {
+    let p = createPlayer();
+    let seen = 0;
+    for (let li = 0; li < LEVELS.length; li++) {
+      const g = beginLevel(`shoe-run-${s}`, li, p);
+      const shoes = g.monsters.filter((m) => m.defId === "shoe_man").length;
+      seen += shoes;
+      if ((g.player.shoeManSpawns ?? 0) > SHOE_MAN_PER_RUN || shoes > 1) {
+        overCap = true;
+        break;
+      }
+      p = clonePlayer(g.player);
+    }
+    if (seen < SHOE_MAN_MIN_SPAWNS || (p.shoeManSpawns ?? 0) < SHOE_MAN_MIN_SPAWNS) {
+      underMin = true;
+      break;
+    }
+    if ((p.shoeManSpawns ?? 0) > SHOE_MAN_PER_RUN) overCap = true;
+  }
+  check("a full run never exceeds the Shoe-Man cap", !overCap);
+  check(
+    `a full run always sees the Shoe-Man at least ${SHOE_MAN_MIN_SPAWNS} time(s)`,
+    !underMin
+  );
+
+  const sm = MONSTERS.shoe_man;
+  check("Shoe-Man has 30 HP", sm.maxHp === 30);
+  check("Shoe-Man hits for 6", sm.dmg === 6);
+  check("Shoe-Man swings twice a round", sm.actsTwice === true);
+  check("Shoe-Man always drops SHOE Armor", sm.loot?.chance === 1 && sm.loot.table[0]?.itemId === "a_shoe");
+  check("SHOE Armor is stronger than Plate", (ITEMS.a_shoe.reduction ?? 0) === (ITEMS.a_plate.reduction ?? 0) + 1);
+  check("SHOE Armor is valued at 80 gold", ITEMS.a_shoe.value === 80);
+  check(
+    "SHOE Armor is not sold in the Wayfarer's Cache",
+    !Object.values(SHOP_TIERS).some((tier) => tier.some((e) => e.itemId === "a_shoe"))
+  );
+
+  // Kill drops the armor on the corpse tile.
+  {
+    const g = beginLevel("shoe-loot", 0, createPlayer());
+    g.monsters = [];
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ] as const;
+    let nx = g.player.x;
+    let ny = g.player.y;
+    for (const [dx, dy] of dirs) {
+      const x = g.player.x + dx;
+      const y = g.player.y + dy;
+      if (isWalkable(g.map, x, y)) {
+        nx = x;
+        ny = y;
+        break;
+      }
+    }
+    g.monsters = [
+      { id: "sm", defId: "shoe_man", x: nx, y: ny, hp: 1, state: "idle", lostTurns: 0 },
+    ];
+    g.player.weaponPower = 99;
+    resolveTurn(
+      g,
+      { type: "move", dx: nx - g.player.x, dy: ny - g.player.y },
+      new Rng(3)
+    );
+    check(
+      "killing the Shoe-Man drops SHOE Armor",
+      g.items.some((it) => it.defId === "a_shoe" && it.x === nx && it.y === ny)
+    );
+  }
+
+  // Adjacent + alerted, it lands both swings in one monster phase (2 × 6 = 12).
+  const g = beginLevel("shoe-fight", 0, createPlayer());
+  g.monsters = [];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const;
+  let placed = false;
+  for (const [dx, dy] of dirs) {
+    const nx = g.player.x + dx;
+    const ny = g.player.y + dy;
+    if (isWalkable(g.map, nx, ny)) {
+      g.monsters = [
+        { id: "sm", defId: "shoe_man", x: nx, y: ny, hp: 30, state: "chase", lostTurns: 0 },
+      ];
+      placed = true;
+      break;
+    }
+  }
+  const before = g.player.hp;
+  resolveTurn(g, { type: "wait" }, new Rng(7));
+  check("Shoe-Man lands two swings a round", placed && before - g.player.hp === 12);
+}
+
+// ─── 42. Hidden bonus pac-man maze ─────────────────────────────────────────
+console.log("\n[42] Hidden bonus pac-man maze");
+{
+  const bonusIdx = LEVELS.findIndex((l) => l.bonus);
+  check("a hidden bonus level exists after the throne", bonusIdx === MAIN_LEVEL_COUNT);
+  check("main level count stays at 10 for the UI", MAIN_LEVEL_COUNT === 10);
+
+  const g = beginLevel("bonus-seed", bonusIdx, createPlayer());
+  check("bonus level spawns a pac-man dot field", (g.bonusDotTotal ?? 0) > 20);
+  check("bonus level has four ghost pursuers", g.monsters.filter((m) => m.defId === "ghost").length === 4);
+  check("bonus ghosts die in one hit", MONSTERS.ghost.maxHp === 1);
+  check("bonus level has a center chest", g.map.tiles.some((t) => t === "chest"));
+  check("bonus level has no iron-key chest side quest", !g.items.some((it) => it.defId === CHEST_KEY_ID));
+
+  const from: Pos = { x: g.player.x, y: g.player.y };
+  let dotUnreachable = 0;
+  for (const it of g.items) {
+    if (bfsPath(g.map, from, { x: it.x, y: it.y }) === null) dotUnreachable++;
+  }
+  check("every pac-man dot is reachable from the start", dotUnreachable === 0);
+
+  // Chest stays sealed until every dot is gathered.
+  const chest = g.map.tiles.findIndex((t) => t === "chest");
+  const cx = chest % g.map.width;
+  const cy = Math.floor(chest / g.map.width);
+  g.player.x = cx;
+  g.player.y = cy + 1;
+  g.questProgress.dot = (g.bonusDotTotal ?? 1) - 1;
+  resolveTurn(g, { type: "move", dx: 0, dy: -1 }, new Rng(99));
+  check("center chest refuses before all dots are gathered", g.map.tiles[chest] === "chest");
+
+  // With every dot, the chest yields The Ultimate Staff and completes the level.
+  g.questProgress.dot = g.bonusDotTotal ?? 0;
+  resolveTurn(g, { type: "move", dx: 0, dy: -1 }, new Rng(100));
+  check("bonus chest grants The Ultimate Staff", g.player.weaponId === "w_ultimate");
+  check("claiming the staff completes the bonus goal", isGoalComplete(g));
+  check("Ultimate Staff has the promised power", (ITEMS.w_ultimate.power ?? 0) >= 20);
+  check(
+    "Ultimate Staff is not sold in the Wayfarer's Cache",
+    !Object.values(SHOP_TIERS).some((tier) => tier.some((e) => e.itemId === "w_ultimate"))
+  );
+
+  {
+    const g = beginLevel("champ-scale", 0, createPlayer(), CONFIG.championEnemyScale);
+    const sk = g.monsters[0];
+    check("champion run spawns monsters", !!sk);
+    check(
+      "champion run doubles monster HP",
+      !!sk &&
+        sk.hp === scaledMonsterHp(sk.defId, sk.elite, CONFIG.championEnemyScale)
+    );
+    check(
+      "champion run doubles monster melee damage",
+      monsterAttackDamage(MONSTERS.goblin, createPlayer(), 0, CONFIG.championEnemyScale) >
+        monsterAttackDamage(MONSTERS.goblin, createPlayer(), 0, 1)
+    );
+  }
 }
 
 console.log(`\n${failures === 0 ? "ALL CHECKS PASSED ✓" : `${failures} CHECK(S) FAILED ✗`}`);

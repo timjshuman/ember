@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Transparent shoe outline (side view). White stroke is tinted at draw time. -->
+  <g stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- sole + upper silhouette -->
+    <path
+      stroke-width="3"
+      d="M8 44
+         C10 38 14 33 22 31
+         L28 22
+         C30 19 34 18 38 20
+         L45 25
+         C50 29 54 34 55 40
+         L55 45
+         C55 48 52 50 48 50
+         L12 50
+         C8 50 7 47 8 44
+         Z"
+    />
+    <!-- vamp crease -->
+    <path stroke-width="2.2" d="M22 31 C28 35 36 37 46 36" />
+    <!-- sole edge -->
+    <path stroke-width="2" d="M12 50 L48 50" />
+    <!-- heel counter hint -->
+    <path stroke-width="2" d="M12 44 C13 40 15 37 18 35" />
+  </g>
+</svg>

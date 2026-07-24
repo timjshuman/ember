@@ -6,12 +6,15 @@ import { Rng } from "@/game/core/rng";
 import { resolveTurn } from "@/game/core/actions";
 import { applyAltar } from "@/game/core/altar";
 import { beginLevel, createPlayer, clonePlayer } from "@/game/core/state";
+import { goalConfigFor } from "@/game/core/goals";
 import { giveItem } from "@/game/core/inventory";
-import { LEVELS } from "@/content/levels";
+import { LEVELS, isBonusLevel, MAIN_LEVEL_COUNT } from "@/content/levels";
 import { CONFIG } from "@/content/config";
-import { ITEMS, SHOP_TIERS, sellPrice, type ShopEntry } from "@/content/items";
+import { ITEMS, SHOP_TIERS, sellPrice, CHEST_KEY_ID, type ShopEntry } from "@/content/items";
 import { MONSTERS } from "@/content/monsters";
 import { CLASS_LIST } from "@/content/classes";
+import { randomRiddle, type Riddle } from "@/content/riddles";
+import { PETS, petOfferForLevel } from "@/content/pets";
 import { OPENING, BIOME_GRADIENT } from "@/content/ascii";
 import { gameplaySeed } from "@/lib/hash";
 import { emitEffects } from "@/lib/effectBus";
@@ -29,6 +32,7 @@ import {
 export type UIMode =
   | "splash"
   | "classSelect"
+  | "levelSplash"
   | "playing"
   | "paused"
   | "inventory"
@@ -37,8 +41,13 @@ export type UIMode =
   | "shop"
   | "targeting"
   | "altar"
+  | "traderPrompt"
+  | "exitPrompt"
+  | "riddlePrompt"
+  | "riddle"
   | "gameover"
-  | "victory";
+  | "victory"
+  | "champion";
 
 export interface TargetingData {
   /** "firebomb" throws the potion `defId`; "ranged" fires the equipped bow;
@@ -56,6 +65,15 @@ export interface RunResult {
   gold: number;
   timeMs: number;
   victory: boolean;
+}
+
+export interface KillToast {
+  id: number;
+  name: string;
+  glyph: string;
+  color: string;
+  /** banner heading — "Enemy Killed" for kills, "Picked Up" for loot */
+  label: string;
 }
 
 export interface NarrationData {
@@ -77,14 +95,25 @@ export interface GameStore {
   narration: NarrationData | null;
   /** how many of each item bought during the current shop visit */
   shopPurchases: Record<string, number>;
+  /** true when the shop was opened by bumping an in-level trader (vs. the
+   * between-level shop) — the Cache then shows an Exit that returns to play */
+  traderShop: boolean;
   /** active targeting cursor (null unless mode === "targeting") */
   targeting: TargetingData | null;
   /** the shrine being contemplated (null unless mode === "altar") */
   activeAltar: AltarInstance | null;
+  /** the riddle being posed (null unless mode === "riddle") */
+  activeRiddle: Riddle | null;
+  /** how the last riddle resolved (for the modal's feedback flash) */
+  riddleOutcome: { correct: boolean; message: string } | null;
   /** stats captured when a run ends (shown on victory / game-over) */
   runResult: RunResult | null;
+  /** victory after the throne — player can opt into the hidden bonus maze */
+  bonusOfferAvailable: boolean;
   /** global SFX toggle (persisted across sessions) */
   soundOn: boolean;
+  /** queued kill splashes (cosmetic; one shown at a time) */
+  killToasts: KillToast[];
 
   // lifecycle
   init: () => void;
@@ -97,6 +126,21 @@ export interface GameStore {
   buyShopEntry: (entry: ShopEntry) => void;
   sellBagItem: (defId: string) => void;
   leaveShop: () => void;
+  /** close an in-level trader's Cache, returning to play at the same spot */
+  exitTrader: () => void;
+  /** the step-onto-trader prompt: yes opens the Cache, no walks on past */
+  acceptTraderPrompt: () => void;
+  declineTraderPrompt: () => void;
+  /** the step-onto-exit prompt: yes leaves the level, no lets you keep exploring */
+  acceptExitPrompt: () => void;
+  declineExitPrompt: () => void;
+  /** the step-onto-riddle-master prompt: yes poses a riddle, no walks on past */
+  acceptRiddlePrompt: () => void;
+  declineRiddlePrompt: () => void;
+  /** answer the posed riddle by choice index (right = coins, wrong = -HP) */
+  answerRiddle: (choice: number) => void;
+  /** dismiss the riddle result flash and return to play */
+  closeRiddle: () => void;
 
   // cursor targeting (firebomb throw + ranged fire share the cursor)
   beginTargeting: (defId: string) => void;
@@ -121,7 +165,13 @@ export interface GameStore {
   handleCommand: (cmd: InputCommand) => void;
   setMode: (mode: UIMode) => void;
   toggleSound: () => void;
+  dismissKillToast: () => void;
   continueNarration: () => void;
+  finishLevelSplash: () => void;
+  /** from the victory screen — enter the hidden pac-man bonus level */
+  enterBonusLevel: () => void;
+  /** champion screen — restart at level 1 with inventory, harder foes */
+  startChampionRun: () => void;
   useBagSlot: (n: number) => void;
 
   // persistence
@@ -137,6 +187,10 @@ let sessionStartMs = 0;
 
 // Dev-only tooling is dead-code-eliminated from the production/static build.
 export const DEV = process.env.NODE_ENV !== "production";
+
+// Riddle master payouts: coins for a right answer, current-HP cost for a wrong one.
+const RIDDLE_REWARD = 20;
+const RIDDLE_PENALTY = 2;
 
 /** Roll the current session's elapsed time into the accumulated total. */
 function flushPlaytime() {
@@ -164,6 +218,20 @@ function playTurnSfx(events: TurnResult["events"]) {
   else if (tookDmg) playSfx("hurt");
   else if (dealtDmg && !has("blast")) playSfx("hit");
   if (has("step")) playSfx("step");
+}
+
+function killEventsFrom(events: TurnResult["events"]) {
+  return events.filter(
+    (e): e is { kind: "kill"; name: string; glyph: string; color: string } =>
+      e.kind === "kill"
+  );
+}
+
+function lootEventsFrom(events: TurnResult["events"]) {
+  return events.filter(
+    (e): e is { kind: "loot"; name: string; glyph: string; color: string } =>
+      e.kind === "loot"
+  );
 }
 
 // Boss sting: play once when a boss first enters view, tracked per level.
@@ -211,38 +279,58 @@ export const gameStore = createStore<GameStore>((set, get) => {
       saveInfo: {
         level: s.game.currentLevel,
         turn: s.game.turnCount,
-        title: LEVELS[s.game.currentLevel]?.title ?? "",
+        title: isBonusLevel(s.game.currentLevel)
+          ? LEVELS[MAIN_LEVEL_COUNT - 1]?.title ?? ""
+          : LEVELS[s.game.currentLevel]?.title ?? "",
       },
     });
   };
 
   const handleLevelComplete = () => {
     const game = get().game!;
-    const isLast = game.currentLevel >= LEVELS.length - 1;
-    // on the final level the victory music is the payoff — skip the level-clear jingle
-    if (!isLast) playSfx("levelClear");
-    if (isLast) {
+    // An iron key is a per-level thing: if you cleared the level without ever
+    // finding its chest, the unused key is discarded now (so it never lingers
+    // in the shop/inventory or misleads you into the next level).
+    game.player.bag = game.player.bag.filter((b) => b.defId !== CHEST_KEY_ID);
+    const isBonusComplete = game.currentLevel >= LEVELS.length - 1;
+    const throneWithBonus =
+      game.currentLevel === MAIN_LEVEL_COUNT - 1 &&
+      LEVELS[game.currentLevel + 1]?.bonus === true;
+    // Victory screens skip the level-clear jingle; everything else gets it.
+    if (!isBonusComplete && !throneWithBonus) playSfx("levelClear");
+    if (isBonusComplete) {
       clearSave();
       set({
         game: { ...game },
-        mode: "victory",
+        mode: "champion",
         hasSave: false,
         saveInfo: null,
         runResult: makeRunResult(game, true),
+        bonusOfferAvailable: false,
+      });
+      return;
+    }
+    if (throneWithBonus) {
+      set({
+        game: { ...game },
+        mode: "victory",
+        runResult: makeRunResult(game, true),
+        bonusOfferAvailable: true,
       });
       return;
     }
     const nextIdx = game.currentLevel + 1;
+    const nextCfg = LEVELS[nextIdx];
     set({
       game: { ...game },
       mode: "narration",
       narration: {
         title: `${LEVELS[game.currentLevel].title} — cleared`,
         body: LEVELS[game.currentLevel].narration,
-        artGradient: BIOME_GRADIENT[LEVELS[nextIdx].biome],
-        accent: LEVELS[nextIdx].palette.accent,
+        artGradient: BIOME_GRADIENT[nextCfg.biome],
+        accent: nextCfg.palette.accent,
         onContinue: "nextLevel",
-        buttonLabel: `Onward — ${LEVELS[nextIdx].title}`,
+        buttonLabel: `Onward — ${nextCfg.title}`,
       },
     });
   };
@@ -275,6 +363,32 @@ export const gameStore = createStore<GameStore>((set, get) => {
     });
   };
 
+  const enqueueKillToasts = (events: TurnResult["events"]) => {
+    const kills = killEventsFrom(events);
+    const loot = lootEventsFrom(events);
+    if (!kills.length && !loot.length) return;
+    const base = Date.now();
+    set((s) => ({
+      killToasts: [
+        ...s.killToasts,
+        ...kills.map((k, i) => ({
+          id: base + i,
+          name: k.name,
+          glyph: k.glyph,
+          color: k.color,
+          label: "Enemy Killed",
+        })),
+        ...loot.map((k, i) => ({
+          id: base + 1000 + i,
+          name: k.name,
+          glyph: k.glyph,
+          color: k.color,
+          label: "Picked Up",
+        })),
+      ],
+    }));
+  };
+
   return {
     mode: "splash",
     game: null,
@@ -283,10 +397,15 @@ export const gameStore = createStore<GameStore>((set, get) => {
     saveInfo: null,
     narration: null,
     shopPurchases: {},
+    traderShop: false,
     targeting: null,
     activeAltar: null,
+    activeRiddle: null,
+    riddleOutcome: null,
     runResult: null,
+    bonusOfferAvailable: false,
     soundOn: true,
+    killToasts: [],
 
     init: () => {
       initSound(); // load the persisted SFX preference (client-only)
@@ -335,6 +454,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
     },
 
     quitToTitle: () => {
+      if (get().bonusOfferAvailable) clearSave();
       const info = peekSaveInfo();
       set({
         mode: "splash",
@@ -344,19 +464,100 @@ export const gameStore = createStore<GameStore>((set, get) => {
         hasSave: !!info,
         saveInfo: info,
         runResult: null,
+        bonusOfferAvailable: false,
+        killToasts: [],
       });
+    },
+
+    enterBonusLevel: () => {
+      const { game, bonusOfferAvailable, rng } = get();
+      if (!game || !bonusOfferAvailable || !rng) return;
+      playSfx("uiSelect");
+      const nextIdx = MAIN_LEVEL_COUNT;
+      const ng = beginLevel(
+        game.masterSeed,
+        nextIdx,
+        clonePlayer(game.player),
+        game.enemyScale ?? 1
+      );
+      ng.messageLog.push(
+        "A hidden maze of spirits and golden motes stretches before you. Gather every dot, avoid the wanderers, and claim what waits at the center."
+      );
+      set({
+        game: ng,
+        mode: "playing",
+        bonusOfferAvailable: false,
+        runResult: null,
+        narration: null,
+      });
+      get().persist();
+    },
+
+    startChampionRun: () => {
+      const { game, rng } = get();
+      if (!game || !rng) return;
+      playSfx("uiSelect");
+      const player = clonePlayer(game.player);
+      player.shoeManSpawns = 0;
+      player.usedRiddles = [];
+      player.kills = 0;
+      player.totalTurns = 0;
+      player.goldEarned = 0;
+      const ng = beginLevel(
+        game.masterSeed,
+        0,
+        player,
+        CONFIG.championEnemyScale
+      );
+      ng.messageLog.push(
+        "You descend again, the Ultimate Staff in hand. The realm trembles — every foe now fights with doubled fury."
+      );
+      set({
+        game: ng,
+        mode: "levelSplash",
+        runResult: null,
+        narration: null,
+        bonusOfferAvailable: false,
+      });
+      get().persist();
     },
 
     submitAction: (action: PlayerAction) => {
       const { mode, game, rng } = get();
       if (mode !== "playing" || !game || !rng) return;
 
+      // remember where the player stood so we can tell if this turn stepped
+      // them ONTO the wandering trader's tile (prompt only on arrival)
+      const prevX = game.player.x;
+      const prevY = game.player.y;
+
       const res = resolveTurn(game, action, rng);
       if (!res.tookTurn) {
         commit(); // no turn spent, but state (bag/equip) may have changed
         return;
       }
+      enqueueKillToasts(res.events);
       if (res.goalComplete) {
+        // Some goals you satisfy by arriving somewhere / grabbing the last
+        // element / slaying the guardian — don't yank the player off the level
+        // the instant it's met. Offer a yes/no first, and let them decline and
+        // keep exploring (grab loot, finish a fight) before committing to leave.
+        // Declining sets `goalDeferred` (so the core stops auto-completing) and
+        // they leave by (re)stepping onto the exit. Other goals advance immediately.
+        const goal = goalConfigFor(game);
+        if (
+          goal.type === "reachLocation" ||
+          goal.type === "collectX" ||
+          goal.type === "killTarget" ||
+          goal.type === "killCount"
+        ) {
+          commit();
+          emitEffects(res.events);
+          playTurnSfx(res.events);
+          persist();
+          set({ mode: "exitPrompt" });
+          return;
+        }
         handleLevelComplete();
         return;
       }
@@ -374,7 +575,48 @@ export const gameStore = createStore<GameStore>((set, get) => {
       const altar = game.altars.find(
         (a) => !a.used && a.x === game.player.x && a.y === game.player.y
       );
-      if (altar) set({ mode: "altar", activeAltar: altar });
+      if (altar) {
+        set({ mode: "altar", activeAltar: altar });
+        return;
+      }
+      // Likewise the wandering trader never blocks the way: stepping ONTO its
+      // tile (position actually changed this turn) offers a yes/no visit —
+      // decline and you simply walk on through and past it.
+      const t = game.trader;
+      if (
+        t &&
+        game.player.x === t.x &&
+        game.player.y === t.y &&
+        (game.player.x !== prevX || game.player.y !== prevY)
+      ) {
+        set({ mode: "traderPrompt" });
+        return;
+      }
+      // Same for the riddle master: stepping ONTO its tile offers a yes/no —
+      // decline and you walk on past; it stays put until you answer a riddle.
+      const rm = game.riddler;
+      if (
+        rm &&
+        game.player.x === rm.x &&
+        game.player.y === rm.y &&
+        (game.player.x !== prevX || game.player.y !== prevY)
+      ) {
+        set({ mode: "riddlePrompt" });
+        return;
+      }
+      // Once the objective is met but the player chose to stay (goalDeferred),
+      // the exit tile is the "leave now" point — stepping onto it re-offers the
+      // choice, exactly like reaching an exit point.
+      const exit = game.map.exit;
+      if (
+        game.goalDeferred &&
+        exit &&
+        game.player.x === exit.x &&
+        game.player.y === exit.y &&
+        (game.player.x !== prevX || game.player.y !== prevY)
+      ) {
+        set({ mode: "exitPrompt" });
+      }
     },
 
     continueNarration: () => {
@@ -382,8 +624,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
       if (!narration) return;
       switch (narration.onContinue) {
         case "beginPlay":
-          set({ mode: "playing", narration: null });
-          persist();
+          set({ mode: "levelSplash", narration: null });
           break;
         case "nextLevel": {
           const completed = game!.currentLevel;
@@ -394,18 +635,41 @@ export const gameStore = createStore<GameStore>((set, get) => {
             set({ mode: "shop", narration: null, shopPurchases: {} });
           } else {
             const player = clonePlayer(game!.player);
-            const ng = beginLevel(game!.masterSeed, completed + 1, player);
-            set({ game: ng, mode: "playing", narration: null });
-            persist();
+            const nextIdx = completed + 1;
+            const ng = beginLevel(
+              game!.masterSeed,
+              nextIdx,
+              player,
+              game!.enemyScale ?? 1
+            );
+            if (LEVELS[nextIdx]?.bonus) {
+              ng.messageLog.push(
+                "A hidden maze of spirits and golden motes stretches before you. Gather every dot, avoid the wanderers, and claim what waits at the center."
+              );
+            }
+            set({
+              game: ng,
+              mode: LEVELS[nextIdx]?.bonus ? "playing" : "levelSplash",
+              narration: null,
+            });
+            if (LEVELS[nextIdx]?.bonus) persist();
           }
           break;
         }
         case "restartLevel": {
           const player = clonePlayer(game!.entryPlayer);
           player.lives = game!.player.lives; // keep the decremented life count
-          const ng = beginLevel(game!.masterSeed, game!.currentLevel, player);
-          set({ game: ng, mode: "playing", narration: null });
-          persist();
+          const ng = beginLevel(
+            game!.masterSeed,
+            game!.currentLevel,
+            player,
+            game!.enemyScale ?? 1
+          );
+          set({
+            game: ng,
+            mode: isBonusLevel(game!.currentLevel) ? "playing" : "levelSplash",
+            narration: null,
+          });
           break;
         }
         case "victory":
@@ -415,14 +679,29 @@ export const gameStore = createStore<GameStore>((set, get) => {
       }
     },
 
+    finishLevelSplash: () => {
+      if (get().mode !== "levelSplash") return;
+      set({ mode: "playing" });
+      persist();
+    },
+
     buyShopEntry: (entry: ShopEntry) => {
       const { game, shopPurchases } = get();
       if (!game) return;
       const bought = shopPurchases[entry.itemId] ?? 0;
       if (entry.maxQty != null && bought >= entry.maxQty) return;
       if (game.player.coins < entry.price) return;
-      game.player.coins -= entry.price;
-      giveItem(game.player, entry.itemId);
+      const def = ITEMS[entry.itemId];
+      if (def.category === "pet") {
+        // Pets don't go in the bag and can't be stacked — one companion only.
+        const petDef = def.petKind ? PETS[def.petKind] : null;
+        if (!petDef || game.player.pet) return;
+        game.player.coins -= entry.price;
+        game.player.pet = { kind: petDef.kind, hp: petDef.maxHp, maxHp: petDef.maxHp };
+      } else {
+        game.player.coins -= entry.price;
+        giveItem(game.player, entry.itemId);
+      }
       playSfx("coin"); // gold changing hands
       set({
         game: { ...game },
@@ -451,9 +730,104 @@ export const gameStore = createStore<GameStore>((set, get) => {
     leaveShop: () => {
       const game = get().game!;
       const player = clonePlayer(game.player);
-      const ng = beginLevel(game.masterSeed, game.currentLevel + 1, player);
-      set({ game: ng, mode: "playing", shopPurchases: {} });
+      const ng = beginLevel(
+        game.masterSeed,
+        game.currentLevel + 1,
+        player,
+        game.enemyScale ?? 1
+      );
+      set({ game: ng, mode: "levelSplash", shopPurchases: {}, traderShop: false });
+    },
+
+    exitTrader: () => {
+      // Close the in-level Cache and drop straight back into play. Having done
+      // business once, the wandering trader packs up and leaves the map, so
+      // stepping back onto that spot won't re-open the Cache.
+      const { game } = get();
+      if (game) game.trader = undefined;
+      set({ game: game ? { ...game } : game, mode: "playing", traderShop: false, shopPurchases: {} });
+      get().persist();
+    },
+
+    acceptTraderPrompt: () => {
+      playSfx("uiSelect");
+      set({ mode: "shop", traderShop: true, shopPurchases: {} });
+    },
+
+    declineTraderPrompt: () => {
+      // "No thanks" — just resume play; the player is standing on the trader's
+      // (walkable) tile and can carry on through and past it.
+      playSfx("uiBack");
+      set({ mode: "playing" });
+    },
+
+    acceptExitPrompt: () => {
+      // "Yes, leave" — clear the level for real.
+      playSfx("uiSelect");
+      handleLevelComplete();
+    },
+
+    declineExitPrompt: () => {
+      // "Not yet" — defer the objective so the level stops auto-completing, and
+      // resume play. Explore more, then (re)step onto the exit (>) whenever
+      // you're ready to move on.
+      const game = get().game!;
+      game.goalDeferred = true;
+      playSfx("uiBack");
+      set({ game: { ...game }, mode: "playing" });
+      get().persist();
+    },
+
+    acceptRiddlePrompt: () => {
+      // "Yes, test me" — pose a random riddle on its own screen, skipping any
+      // the player has already answered this run.
+      playSfx("uiSelect");
+      const used = get().game?.player.usedRiddles ?? [];
+      set({ mode: "riddle", activeRiddle: randomRiddle(used), riddleOutcome: null });
+    },
+
+    declineRiddlePrompt: () => {
+      // "No thanks" — resume play; the master waits on its (walkable) tile.
+      playSfx("uiBack");
+      set({ mode: "playing" });
+    },
+
+    answerRiddle: (choice: number) => {
+      const { game, activeRiddle } = get();
+      if (!game || !activeRiddle) return;
+      const correct = choice === activeRiddle.answer;
+      // Mark it used so this riddle never comes up again this run — recorded on
+      // the live player (carries to later levels via clonePlayer) AND on the
+      // entry snapshot (so a death-restart of this level won't repeat it either).
+      if (!game.player.usedRiddles.includes(activeRiddle.id))
+        game.player.usedRiddles.push(activeRiddle.id);
+      if (!game.entryPlayer.usedRiddles.includes(activeRiddle.id))
+        game.entryPlayer.usedRiddles.push(activeRiddle.id);
+      if (correct) {
+        game.player.coins += RIDDLE_REWARD;
+        game.player.goldEarned += RIDDLE_REWARD; // counts toward run gold
+        playSfx("coin");
+      } else {
+        // dock current ("temporary") HP, but never let a riddle be lethal
+        game.player.hp = Math.max(1, game.player.hp - RIDDLE_PENALTY);
+        playSfx("hurt");
+      }
+      // The master is spent once answered — remove it so it can't be farmed.
+      game.riddler = undefined;
+      set({
+        game: { ...game },
+        riddleOutcome: {
+          correct,
+          message: correct
+            ? `Correct! The riddle master presses ${RIDDLE_REWARD} coins into your palm.`
+            : `Wrong. The riddle master's gaze burns — you lose ${RIDDLE_PENALTY} health.`,
+        },
+      });
       persist();
+    },
+
+    closeRiddle: () => {
+      set({ mode: "playing", activeRiddle: null, riddleOutcome: null });
     },
 
     // ── dev tooling ──
@@ -485,7 +859,7 @@ export const gameStore = createStore<GameStore>((set, get) => {
       const game = beginLevel(masterSeed, levelIndex, player);
       runPlayMs = 0;
       sessionStartMs = Date.now();
-      set({ game, rng, mode: "playing", narration: null, runResult: null });
+      set({ game, rng, mode: "levelSplash", narration: null, runResult: null });
     },
 
     debugSkipLevel: () => {
@@ -496,15 +870,25 @@ export const gameStore = createStore<GameStore>((set, get) => {
         clearSave();
         set({
           game: { ...game },
-          mode: "victory",
+          mode: isBonusLevel(game.currentLevel) ? "champion" : "victory",
           hasSave: false,
           saveInfo: null,
           runResult: makeRunResult(game, true),
+          bonusOfferAvailable: false,
         });
         return;
       }
-      const ng = beginLevel(game.masterSeed, next, clonePlayer(game.player));
-      set({ game: ng, mode: "playing", narration: null });
+      const ng = beginLevel(
+        game.masterSeed,
+        next,
+        clonePlayer(game.player),
+        game.enemyScale ?? 1
+      );
+      set({
+        game: ng,
+        mode: isBonusLevel(next) ? "playing" : "levelSplash",
+        narration: null,
+      });
     },
 
     useBagSlot: (n: number) => {
@@ -633,6 +1017,9 @@ export const gameStore = createStore<GameStore>((set, get) => {
       set({ soundOn: on });
     },
 
+    dismissKillToast: () =>
+      set((s) => ({ killToasts: s.killToasts.slice(1) })),
+
     persist,
 
     handleCommand: (cmd: InputCommand) => {
@@ -650,11 +1037,14 @@ export const gameStore = createStore<GameStore>((set, get) => {
         else if (mode === "classSelect") {
           const cls = CLASS_LIST[cmd.n - 1];
           if (cls) get().chooseClass(cls.id);
+        } else if (mode === "riddle") {
+          // number keys pick a riddle answer (only before it's resolved)
+          const r = get().activeRiddle;
+          if (r && !get().riddleOutcome && cmd.n >= 1 && cmd.n <= r.choices.length)
+            get().answerRiddle(cmd.n - 1);
         } else if (mode === "shop") {
           const g = get().game;
-          const tier = g ? LEVELS[g.currentLevel].shopTier : null;
-          const entry =
-            tier != null ? SHOP_TIERS[tier]?.[cmd.n - 1] : undefined;
+          const entry = g ? shopEntries(g, get().traderShop)[cmd.n - 1] : undefined;
           if (entry) get().buyShopEntry(entry);
         }
         return;
@@ -674,6 +1064,22 @@ export const gameStore = createStore<GameStore>((set, get) => {
           } else if (mode === "altar") {
             playSfx("uiBack");
             get().declineAltar();
+          } else if (mode === "traderPrompt") {
+            get().declineTraderPrompt(); // Esc = "no", walk on past
+          } else if (mode === "exitPrompt") {
+            get().declineExitPrompt(); // Esc = "not yet", keep exploring
+          } else if (mode === "riddlePrompt") {
+            get().declineRiddlePrompt(); // Esc = "no", walk on past
+          } else if (mode === "riddle") {
+            // Esc during a riddle: bail out (only possible before answering)
+            if (get().riddleOutcome) get().closeRiddle();
+            else {
+              playSfx("uiBack");
+              set({ mode: "playing", activeRiddle: null });
+            }
+          } else if (mode === "shop" && get().traderShop) {
+            playSfx("uiBack");
+            get().exitTrader(); // Esc closes an in-level Cache back to play
           } else if (mode === "paused" || mode === "inventory" || mode === "help") {
             playSfx("uiBack");
             set({ mode: "playing" });
@@ -713,12 +1119,28 @@ export const gameStore = createStore<GameStore>((set, get) => {
             get().continueNarration();
           } else if (mode === "shop") {
             playSfx("uiSelect");
-            get().leaveShop();
+            if (get().traderShop) get().exitTrader();
+            else get().leaveShop();
           } else if (mode === "targeting") {
             get().confirmTarget(); // its own shoot/blast SFX
           } else if (mode === "altar") {
             get().acceptAltar(); // its own chime
-          } else if (mode === "gameover" || mode === "victory") {
+          } else if (mode === "traderPrompt") {
+            get().acceptTraderPrompt(); // Enter = "yes", open the Cache
+          } else if (mode === "exitPrompt") {
+            get().acceptExitPrompt(); // Enter = "yes", leave the level
+          } else if (mode === "riddlePrompt") {
+            get().acceptRiddlePrompt(); // Enter = "yes", pose a riddle
+          } else if (mode === "riddle") {
+            if (get().riddleOutcome) get().closeRiddle(); // Enter dismisses result
+          } else if (mode === "champion") {
+            playSfx("uiSelect");
+            get().startChampionRun();
+          } else if (mode === "victory") {
+            playSfx("uiSelect");
+            if (get().bonusOfferAvailable) get().enterBonusLevel();
+            else get().quitToTitle();
+          } else if (mode === "gameover") {
             playSfx("uiSelect");
             get().quitToTitle();
           } else if (mode === "paused" || mode === "inventory" || mode === "help") {
@@ -733,6 +1155,23 @@ export const gameStore = createStore<GameStore>((set, get) => {
           } else if (mode === "altar") {
             playSfx("uiBack");
             get().declineAltar();
+          } else if (mode === "traderPrompt") {
+            get().declineTraderPrompt();
+          } else if (mode === "exitPrompt") {
+            get().declineExitPrompt();
+          } else if (mode === "riddlePrompt") {
+            get().declineRiddlePrompt();
+          } else if (mode === "riddle") {
+            if (get().riddleOutcome) get().closeRiddle();
+          } else if (mode === "shop" && get().traderShop) {
+            playSfx("uiBack");
+            get().exitTrader();
+          } else if (mode === "champion") {
+            playSfx("uiBack");
+            get().quitToTitle();
+          } else if (mode === "victory" && get().bonusOfferAvailable) {
+            playSfx("uiBack");
+            get().quitToTitle();
           } else if (mode === "paused" || mode === "inventory" || mode === "help") {
             playSfx("uiBack");
             set({ mode: "playing" });
@@ -751,4 +1190,33 @@ export const gameStore = createStore<GameStore>((set, get) => {
 
 export function useGameStore<T>(selector: (s: GameStore) => T): T {
   return useStore(gameStore, selector);
+}
+
+/**
+ * The shop tier to display: the between-level shop uses the level's own
+ * `shopTier`; the in-level trader falls back to tier 9 on levels that have no
+ * between-level shop (e.g. the final throne) so their trader still stocks wares.
+ */
+export function activeShopTier(
+  game: GameState,
+  traderShop: boolean
+): number | null {
+  const tier = LEVELS[game.currentLevel].shopTier;
+  return traderShop ? tier ?? 9 : tier;
+}
+
+/**
+ * The full, ordered list of wares the Wayfarer is offering right now: the tier's
+ * static stock plus a level-appropriate companion pet (Bunny on levels 1–4,
+ * Wolf on 5–8) — omitted once you already own a pet (no stacking). Shared by the
+ * Shop UI and the number-key buy path so their indices always line up.
+ */
+export function shopEntries(game: GameState, traderShop: boolean): ShopEntry[] {
+  const tier = activeShopTier(game, traderShop);
+  const base = tier != null ? SHOP_TIERS[tier] ?? [] : [];
+  const pet = petOfferForLevel(game.currentLevel);
+  if (pet && !game.player.pet) {
+    return [...base, { itemId: pet.itemId, price: pet.price, maxQty: 1 }];
+  }
+  return base;
 }

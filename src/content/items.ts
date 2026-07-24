@@ -12,6 +12,18 @@ export const ITEMS: Record<string, ItemDef> = {
   w_bow: { id: "w_bow", name: "Hunter's Bow", glyph: ")", color: "#c9a06a", category: "weapon", stackable: false, power: 6, ranged: { range: 6, ammoId: "am_arrow" } },
   w_ench: { id: "w_ench", name: "Enchanted Blade", glyph: "/", color: "#9fdfff", category: "weapon", stackable: false, power: 12 },
   w_sun: { id: "w_sun", name: "The Sunblade", glyph: "/", color: "#ffe14d", category: "weapon", stackable: false, power: 18, questTag: "sunblade" },
+  w_ultimate: {
+    id: "w_ultimate",
+    name: "The Ultimate Staff",
+    glyph: "/",
+    color: "#ffe566",
+    category: "weapon",
+    stackable: false,
+    power: 25,
+    value: 200,
+    questTag: "ultimate_staff",
+    blurb: "It has the ability to create or destroy anything.",
+  },
 
   // ── armor ──
   a_rags: { id: "a_rags", name: "Tattered Rags", glyph: "[", color: "#8a7a5a", category: "armor", stackable: false, reduction: 0 },
@@ -19,6 +31,17 @@ export const ITEMS: Record<string, ItemDef> = {
   a_chain: { id: "a_chain", name: "Chainmail", glyph: "[", color: "#c0c0c8", category: "armor", stackable: false, reduction: 2 },
   a_scale: { id: "a_scale", name: "Scale Mail", glyph: "[", color: "#b8c0b0", category: "armor", stackable: false, reduction: 3 },
   a_plate: { id: "a_plate", name: "Plate Armor", glyph: "[", color: "#e8e8f0", category: "armor", stackable: false, reduction: 4 },
+  // Unique drop from the Shoe-Man — not sold in the Wayfarer's Cache.
+  a_shoe: {
+    id: "a_shoe",
+    name: "SHOE Armor",
+    glyph: "[",
+    color: "#c88a3a",
+    category: "armor",
+    stackable: false,
+    reduction: 5, // one better than Plate
+    value: 80,
+  },
 
   // ── potions (polish; usable but not required for the core loop) ──
   p_heal: { id: "p_heal", name: "Healing Potion", glyph: "!", color: "#ff5fa2", category: "potion", stackable: true, effect: "heal", magnitude: 10 },
@@ -38,6 +61,11 @@ export const ITEMS: Record<string, ItemDef> = {
   // ── ammunition (bundles; `value` = arrows per pickup/purchase) ──
   am_arrow: { id: "am_arrow", name: "Arrows", glyph: "»", color: "#d0c0a0", category: "ammo", stackable: true, value: 12 },
 
+  // ── pets (companions bought from the Wayfarer; one at a time) ──
+  pet_bunny: { id: "pet_bunny", name: "Bunny", glyph: "b", color: "#e8d8c0", category: "pet", stackable: false, petKind: "bunny" },
+  pet_wolf: { id: "pet_wolf", name: "Wolf", glyph: "d", color: "#9aa0a6", category: "pet", stackable: false, petKind: "wolf" },
+  pet_dragon: { id: "pet_dragon", name: "Dragon", glyph: "D", color: "#e0533a", category: "pet", stackable: false, petKind: "dragon" },
+
   // ── coins ──
   c_gold: { id: "c_gold", name: "Gold", glyph: "$", color: "#ffd700", category: "coin", stackable: true, value: 10 },
 
@@ -45,9 +73,13 @@ export const ITEMS: Record<string, ItemDef> = {
   i_torch: { id: "i_torch", name: "Torch", glyph: "(", color: "#ff8c00", category: "torch", stackable: false, lightBonus: 3, fuel: 150 },
   i_lantern: { id: "i_lantern", name: "Lantern", glyph: "(", color: "#ffd24d", category: "torch", stackable: false, lightBonus: 4, fuel: 280 },
 
+  /** one per level — opens that level's treasure chest (+max HP) */
+  i_chestkey: { id: "i_chestkey", name: "Iron Key", glyph: "°", color: "#ffd700", category: "quest", stackable: false },
+
   // ── quest items ──
   q_shard: { id: "q_shard", name: "Moonstone Shard", glyph: "*", color: "#7fdfff", category: "quest", stackable: true, questTag: "moonstone" },
   q_sigil: { id: "q_sigil", name: "Dusk Sigil", glyph: "*", color: "#c86bff", category: "quest", stackable: true, questTag: "sigil" },
+  q_dot: { id: "q_dot", name: "Dot", glyph: "·", color: "#ffd24d", category: "quest", stackable: true, questTag: "dot" },
 };
 
 export function itemDef(id: string): ItemDef {
@@ -55,6 +87,8 @@ export function itemDef(id: string): ItemDef {
   if (!def) throw new Error(`Unknown item id: ${id}`);
   return def;
 }
+
+export const CHEST_KEY_ID = "i_chestkey";
 
 // ── Selling ─────────────────────────────────────────────────────────────────
 /** Categories the shop will buy back (equipped gear isn't in the bag, so it's
@@ -73,7 +107,7 @@ export function baseValue(def: ItemDef): number {
     case "weapon":
       return 6 + (def.power ?? 0) * 4;
     case "armor":
-      return 8 + (def.reduction ?? 0) * 10;
+      return def.value ?? 8 + (def.reduction ?? 0) * 10;
     case "potion":
       return 12;
     case "torch":

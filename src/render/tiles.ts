@@ -14,6 +14,7 @@ export const TERRAIN_GLYPH: Record<TileType, string> = {
   water: '~',
   ice: '▒', // frozen water — a walkable bridge (Frostwalk)
   forage: '%', // default; terrainGlyph swaps per biome (berries vs. arcane mote)
+  chest: 'D',
 };
 
 // Per-biome glyph overrides give each region its own silhouette (colored by the
@@ -47,6 +48,13 @@ export const WATER_COLOR = '#3a6ea5';
 export const OIL_COLOR = '#6b6f3a';
 export const DOOR_COLOR = '#b07a3f'; // closed door — warm wood, reads as a barrier
 export const DOOR_OPEN_COLOR = '#6e5330'; // open door — dim, out of the way
+export const CHEST_COLOR = '#c9a030';
+/** the wandering trader NPC (bump to open the Wayfarer's Cache) */
+export const TRADER_GLYPH = '☺';
+export const TRADER_COLOR = '#ffd24d';
+/** the riddle master NPC (bump to be offered a riddle) */
+export const RIDDLER_GLYPH = '?';
+export const RIDDLER_COLOR = '#9d7bff';
 /** Cracked walls tint the biome wall color a touch toward this warm ochre —
  * enough to notice on a lit tile, easy to miss in the gloom. */
 export const CRACKED_WALL_TINT = '#d8b878';
@@ -91,6 +99,8 @@ export function terrainColor(t: TileType, palette: Palette, biome: Biome): strin
       return DOOR_COLOR;
     case 'doorOpen':
       return DOOR_OPEN_COLOR;
+    case 'chest':
+      return CHEST_COLOR;
     case 'exit':
       return EXIT_COLOR;
     case 'trapSprung':

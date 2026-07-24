@@ -26,16 +26,23 @@ export function mitigate(player: PlayerState, dmg: number): number {
   return wardMitigate(player, Math.max(1, dmg - dr));
 }
 
+export function scaleEnemyDamage(raw: number, enemyScale = 1): number {
+  if (enemyScale <= 1) return raw;
+  return Math.max(1, Math.ceil(raw * enemyScale));
+}
+
 export function monsterAttackDamage(
   attacker: MonsterDef,
   player: PlayerState,
-  dmgBonus = 0
+  dmgBonus = 0,
+  enemyScale = 1
 ): number {
   // Some attackers (wraith) pierce part of the player's armor.
   const effectiveArmor = Math.max(
     0,
     player.armorReduction - (attacker.armorPierce ?? 0)
   );
-  const base = Math.max(1, attacker.dmg + dmgBonus - effectiveArmor);
+  const raw = scaleEnemyDamage(attacker.dmg + dmgBonus, enemyScale);
+  const base = Math.max(1, raw - effectiveArmor);
   return mitigate(player, base);
 }

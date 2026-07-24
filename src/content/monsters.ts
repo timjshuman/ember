@@ -280,6 +280,39 @@ export const MONSTERS: Record<string, MonsterDef> = {
       ],
     },
   },
+  // A rare random interloper: at most once per run from level 4 onward
+  // (see beginLevel). Hits twice a round with a giant shoe. Map glyph is
+  // unused — CanvasRenderer draws a transparent shoe-outline sprite instead.
+  shoe_man: {
+    id: "shoe_man",
+    name: "Shoe-Man",
+    glyph: "P", // fallback for HUD / kill splash text
+    color: "#c88a3a",
+    maxHp: 30,
+    dmg: 6,
+    armor: 0,
+    behavior: "chase",
+    sightRadius: 8,
+    speed: 1,
+    coinReward: 12,
+    actsTwice: true, // swings the giant shoe twice per round
+    // Guaranteed unique drop — SHOE Armor (never sold in the Cache).
+    loot: { chance: 1, table: [{ itemId: "a_shoe", weight: 1 }] },
+  },
+  // Pac-man bonus maze — fragile spirits; one strike dispels them.
+  ghost: {
+    id: "ghost",
+    name: "Wandering Spirit",
+    glyph: "G",
+    color: "#9d7bff",
+    maxHp: 1,
+    dmg: 10,
+    armor: 0,
+    behavior: "chase",
+    sightRadius: 14,
+    speed: 1,
+    coinReward: 0,
+  },
   lich: {
     id: "lich",
     name: "Malachar the Lich-King",

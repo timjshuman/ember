@@ -2,13 +2,26 @@
 
 import { useEffect, useState } from "react";
 import { useGameStore } from "@/store/gameStore";
-import { LEVELS } from "@/content/levels";
+import { LEVELS, MAIN_LEVEL_COUNT, isBonusLevel } from "@/content/levels";
 import { ITEMS } from "@/content/items";
+import { PETS } from "@/content/pets";
 import { MONSTERS, ELITE } from "@/content/monsters";
 import { idx } from "@/game/core/grid";
 import { STATUS, STATUS_KEYS } from "@/game/core/status";
 import { goalLabel } from "@/game/core/goals";
+import { playerPower, powerBaseline, powerStanding } from "@/game/core/power";
 import { SoundToggle } from "@/components/ui/SoundToggle";
+
+const POWER_COLOR: Record<string, string> = {
+  ready: "#3fbf3f",
+  close: "#ffd24d",
+  under: "#ff5555",
+};
+const POWER_NOTE: Record<string, string> = {
+  ready: "on track",
+  close: "gear up",
+  under: "under-geared",
+};
 
 /** Top status bar — rendered in normal flow above the canvas region. */
 export function HudBar() {
@@ -17,6 +30,7 @@ export function HudBar() {
 
   const p = game.player;
   const level = LEVELS[game.currentLevel];
+  const hidden = isBonusLevel(game.currentLevel);
   const weapon = ITEMS[p.weaponId];
   const armor = ITEMS[p.armorId];
   const powerLabel = p.weaponBonus > 0 ? `${p.weaponPower}+${p.weaponBonus}` : `${p.weaponPower}`;
@@ -43,8 +57,17 @@ export function HudBar() {
     <div className="z-10 shrink-0 border-b border-edge bg-panel/95 px-4 py-2 text-[17px]">
       <div className="flex items-center justify-between">
         <span className="text-dim">
-          <span style={{ color: level.palette.accent }}>◈</span> Level{" "}
-          {game.currentLevel + 1}/{LEVELS.length} — {level.title}
+          {hidden ? (
+            <>
+              <span style={{ color: level.palette.accent }}>◈</span>{" "}
+              <span className="text-magic">✦ {goalLabel(game)}</span>
+            </>
+          ) : (
+            <>
+              <span style={{ color: level.palette.accent }}>◈</span> Level{" "}
+              {game.currentLevel + 1}/{MAIN_LEVEL_COUNT} — {level.title}
+            </>
+          )}
         </span>
         <span className="flex items-center gap-4">
           <span className="text-hp" title="lives">
@@ -99,6 +122,12 @@ export function HudBar() {
             <span className={p.torchFuel <= 20 ? "text-hp" : "text-gold"}>
               {" "}
               · ( {p.torchId ? ITEMS[p.torchId].name : "Torch"} {p.torchFuel}
+            </span>
+          )}
+          {p.pet && (
+            <span style={{ color: PETS[p.pet.kind].color }}>
+              {" "}
+              · {PETS[p.pet.kind].glyph} {PETS[p.pet.kind].name} {p.pet.hp}/{p.pet.maxHp}
             </span>
           )}
           {(p.effects.ward ?? 0) > 0 && (
@@ -238,13 +267,17 @@ export function LevelIntro() {
   }, [level]);
 
   if (!game || level < 0 || shownFor !== level) return null;
+  if (isBonusLevel(level)) return null;
   const cfg = LEVELS[level];
+  const power = playerPower(game.player);
+  const baseline = powerBaseline(level);
+  const standing = powerStanding(power, baseline);
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
       <div className="intro-card border border-edge bg-ink/85 px-10 py-6 text-center">
         <div className="text-[11px] uppercase tracking-[0.5em] text-dim">
-          Level {level + 1} / {LEVELS.length}
+          Level {level + 1} / {MAIN_LEVEL_COUNT}
         </div>
         <div
           className="mt-2 text-3xl uppercase tracking-[0.15em]"
@@ -253,6 +286,12 @@ export function LevelIntro() {
           {cfg.title}
         </div>
         <div className="mt-3 text-sm text-dim">✦ {goalLabel(game)}</div>
+        <div className="mt-2 text-xs text-dim">
+          ⚔ Power <span style={{ color: POWER_COLOR[standing] }}>{power}</span>
+          {" / "}
+          {baseline} recommended{" "}
+          <span style={{ color: POWER_COLOR[standing] }}>· {POWER_NOTE[standing]}</span>
+        </div>
       </div>
     </div>
   );

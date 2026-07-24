@@ -17,6 +17,7 @@ export type TileType =
   | "oil" // walkable slick; fire ignites it and races across it
   | "ice" // frozen water (Frostwalk) — permanent walkable bridge
   | "forage" // walkable; step on it to heal a little, then it's spent (→ floor)
+  | "chest" // locked treasure chest; bump with the level key to open (+max HP)
   | "water"; // impassable but transparent (chasm / water)
 
 export interface GameMap {
@@ -42,7 +43,7 @@ export type Biome =
   | "castle"
   | "crypt"
   | "throne";
-export type GeneratorKind = "digger" | "uniform" | "cellular";
+export type GeneratorKind = "digger" | "uniform" | "cellular" | "pacman";
 
 export type MonsterBehavior =
   | "wander"
@@ -114,6 +115,8 @@ export interface MonsterDef {
   rangedCooldown?: number;
   /** ignores this much of the player's armor when attacking (wraith) */
   armorPierce?: number;
+  /** acts twice per round while chasing (a second attack/step, like a swift elite) */
+  actsTwice?: boolean;
   /** chance-on-hit affliction inflicted on the player (spider poison, etc.) */
   inflicts?: StatusApplication;
   /** loot dropped on death: `chance` (0–1) to drop one weighted item */
@@ -127,7 +130,16 @@ export type ItemCategory =
   | "potion"
   | "quest"
   | "torch"
-  | "ammo";
+  | "ammo"
+  | "pet";
+
+/** Companion pets bought from the Wayfarer's Cache (one at a time). */
+export type PetKind = "bunny" | "wolf" | "dragon";
+export interface PetState {
+  kind: PetKind;
+  hp: number;
+  maxHp: number;
+}
 
 export type PotionEffect =
   | "heal"
@@ -166,6 +178,10 @@ export interface ItemDef {
   onHit?: StatusApplication;
   /** weapon: makes it a ranged weapon (fired at range, consuming `ammoId`) */
   ranged?: { range: number; ammoId: string };
+  /** pet: which companion this shop entry grants */
+  petKind?: PetKind;
+  /** optional flavor line for inventory / pickup (unique items) */
+  blurb?: string;
 }
 
 export interface Palette {
@@ -181,12 +197,15 @@ export type GoalConfig =
   | { type: "findItem"; questTag: string }
   | { type: "killTarget"; monsterId: string }
   | { type: "killCount"; count: number } // cull: slay N monsters this level
-  | { type: "survive"; turns: number }; // hold out for N turns
+  | { type: "survive"; turns: number } // hold out for N turns
+  | { type: "bonusPacman" }; // hidden maze: gather dots, then claim the center chest
 
 // ── Level configuration (the data-driven spine) ─────────────────────────────
 export interface LevelConfig {
   id: string;
   title: string;
+  /** hidden surprise level — omitted from menus, splash counts, and stage labels */
+  bonus?: boolean;
   biome: Biome;
   palette: Palette;
   mapWidth: number;
@@ -216,6 +235,8 @@ export interface LevelConfig {
   /** risk/reward shrines placed on open floor (default 0) */
   altarCount?: number;
   goal: GoalConfig;
+  /** Short blurb shown on the pre-level 8-bit splash (what you're entering). */
+  intro: string;
   /** Transition narration shown after completing this level. */
   narration: string;
   /** Shop tier shown before the next level (polish; null = none). */
@@ -292,6 +313,12 @@ export interface PlayerState {
   torchFuel: number;
   /** active timed effects: id -> turns remaining (e.g. ward, might) */
   effects: Record<string, number>;
+  /** riddle ids already answered this run (so the master never repeats one) */
+  usedRiddles: string[];
+  /** how many times the Shoe-Man has spawned this run (capped; see beginLevel) */
+  shoeManSpawns: number;
+  /** the accompanying companion pet, if any (only one at a time) */
+  pet?: PetState;
 }
 
 export type GameStatus = "playing" | "levelComplete" | "gameOver" | "victory";
@@ -321,6 +348,12 @@ export interface GameState {
   decals: Record<number, DecalKind>;
   /** risk/reward shrines on the level */
   altars: AltarInstance[];
+  /** the wandering trader's tile (bump to open the Wayfarer's Cache); absent if
+   * no free spot could be found on generation */
+  trader?: Pos;
+  /** the riddle master's tile (bump to be offered a riddle); absent once the
+   * riddle has been answered or if no free spot was found on generation */
+  riddler?: Pos;
   /** tiles telegraphed by the lich's barrage — they detonate at the start of
    * the next monster phase, giving the player one turn to step clear */
   barrage: number[];
@@ -331,6 +364,13 @@ export interface GameState {
   status: GameStatus;
   messageLog: string[];
   goalDone: boolean;
+  /** the player met the objective but chose "not yet" at the leave prompt — the
+   * level no longer auto-completes; they leave by (re)stepping onto the exit */
+  goalDeferred: boolean;
+  /** dots remaining to collect on the bonus pac-man level (see bonusPacman goal) */
+  bonusDotTotal?: number;
+  /** champion replay: multiply enemy HP and outgoing damage (default 1) */
+  enemyScale?: number;
 }
 
 // ── Player actions (input intents) ──────────────────────────────────────────

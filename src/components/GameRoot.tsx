@@ -10,25 +10,37 @@ import { playMusic, stopMusic, setMusicIntensity } from "@/lib/music";
 import { resumeAudio } from "@/lib/sound";
 
 import GameCanvas from "@/components/GameCanvas";
-import { HudBar, HudFooter, BossBar, EliteBars, LevelIntro } from "@/components/hud/Hud";
+import { HudBar, HudFooter, BossBar, EliteBars } from "@/components/hud/Hud";
+import { KillSplash } from "@/components/hud/KillSplash";
+import LevelSplash from "@/components/screens/LevelSplash";
 import Splash from "@/components/screens/Splash";
 import ClassSelect from "@/components/screens/ClassSelect";
 import Narration from "@/components/screens/Narration";
 import Shop from "@/components/screens/Shop";
 import GameOver from "@/components/screens/GameOver";
+import Champion from "@/components/screens/Champion";
 import Victory from "@/components/screens/Victory";
 import PauseModal from "@/components/overlays/PauseModal";
 import HelpModal from "@/components/overlays/HelpModal";
 import InventoryModal from "@/components/overlays/InventoryModal";
 import AltarModal from "@/components/overlays/AltarModal";
+import TraderPrompt from "@/components/overlays/TraderPrompt";
+import ExitPrompt from "@/components/overlays/ExitPrompt";
+import RiddlePrompt from "@/components/overlays/RiddlePrompt";
+import RiddleScreen from "@/components/screens/RiddleScreen";
 
 const CANVAS_MODES = new Set([
   "playing",
+  "levelSplash",
   "paused",
   "inventory",
   "help",
   "targeting",
   "altar",
+  "traderPrompt",
+  "exitPrompt",
+  "riddlePrompt",
+  "riddle",
 ]);
 
 /** Danger level (0–1) fed to the adaptive music: 0 anywhere but active play,
@@ -78,7 +90,7 @@ export default function GameRoot() {
       setMusicIntensity(dangerIntensity(s)); // adaptive: bed reacts to danger
       if (s.mode === "shop") return void playMusic("shop");
       if (s.mode === "gameover") return void playMusic("death");
-      if (s.mode === "victory") return void playMusic("victory");
+      if (s.mode === "victory" || s.mode === "champion") return void playMusic("victory");
       if (s.mode === "splash" || s.mode === "classSelect")
         return void playMusic("title");
       const biome = s.game ? LEVELS[s.game.currentLevel].biome : null;
@@ -120,9 +132,10 @@ export default function GameRoot() {
           {/* the map fills only this region, so it always fits the viewport */}
           <div className="relative min-h-0 flex-1 overflow-hidden">
             <GameCanvas />
-            {mode !== "targeting" && <BossBar />}
-            {mode !== "targeting" && <EliteBars />}
-            <LevelIntro />
+            {mode !== "targeting" && mode !== "levelSplash" && <BossBar />}
+            {mode !== "targeting" && mode !== "levelSplash" && <EliteBars />}
+            {mode === "levelSplash" && <LevelSplash />}
+            <KillSplash />
             {mode === "targeting" && (
               <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center">
                 <span className="border border-gold/50 bg-panel/90 px-3 py-1 text-xs text-gold">
@@ -145,10 +158,15 @@ export default function GameRoot() {
       {mode === "shop" && <Shop />}
       {mode === "gameover" && <GameOver />}
       {mode === "victory" && <Victory />}
+      {mode === "champion" && <Champion />}
       {mode === "paused" && <PauseModal />}
       {mode === "inventory" && <InventoryModal />}
       {mode === "help" && <HelpModal />}
       {mode === "altar" && <AltarModal />}
+      {mode === "traderPrompt" && <TraderPrompt />}
+      {mode === "exitPrompt" && <ExitPrompt />}
+      {mode === "riddlePrompt" && <RiddlePrompt />}
+      {mode === "riddle" && <RiddleScreen />}
     </div>
   );
 }

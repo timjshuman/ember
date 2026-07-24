@@ -2,7 +2,7 @@
 
 import { gameStore, useGameStore, DEV } from "@/store/gameStore";
 import { EMBER_ART, DAWN_ART, G_EMBER, G_DAWN_TITLE, SUBTITLE } from "@/content/ascii";
-import { LEVELS } from "@/content/levels";
+import { LEVELS, MAIN_LEVEL_COUNT, isBonusLevel } from "@/content/levels";
 import { MenuButton } from "@/components/ui/MenuButton";
 import { AsciiArt } from "@/components/ui/AsciiArt";
 import { AccentDivider } from "@/components/ui/AccentDivider";
@@ -92,16 +92,18 @@ export default function Splash() {
             dev · jump to level (kitted-out)
           </div>
           <div className="flex max-w-[85vw] flex-wrap justify-center gap-1">
-            {LEVELS.map((lvl, i) => (
-              <button
-                key={lvl.id}
-                title={lvl.title}
-                onClick={() => gameStore.getState().debugJumpTo(i)}
-                className="border border-edge px-2 py-1 text-[11px] text-dim transition-colors hover:border-gold hover:text-gold"
-              >
-                {i + 1}
-              </button>
-            ))}
+            {LEVELS.map((lvl, i) =>
+              lvl.bonus ? null : (
+                <button
+                  key={lvl.id}
+                  title={lvl.title}
+                  onClick={() => gameStore.getState().debugJumpTo(i)}
+                  className="border border-edge px-2 py-1 text-[11px] text-dim transition-colors hover:border-gold hover:text-gold"
+                >
+                  {i + 1}
+                </button>
+              )
+            )}
           </div>
           <div className="text-[10px] text-edge">
             in play: press <span className="text-dim">&gt;</span> to skip to the
@@ -114,7 +116,7 @@ export default function Splash() {
         className="narr-rise max-w-md text-balance text-xs text-dim"
         style={{ animationDelay: "520ms" }}
       >
-        v1 · {LEVELS.length} levels · move with arrows or wasd · bump to attack ·
+        v1 · {MAIN_LEVEL_COUNT} levels · move with arrows or wasd · bump to attack ·
         find the way, then live to tell it
       </p>
     </div>

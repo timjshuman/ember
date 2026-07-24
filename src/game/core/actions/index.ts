@@ -11,12 +11,13 @@ import type {
 import type { GameEvent } from "@/game/core/events";
 import { Rng } from "@/game/core/rng";
 import { idx, isWalkable, chebyshev, inBounds, tileAt } from "@/game/core/grid";
-import { recomputeFOV, recomputeLight } from "@/game/core/state";
-import { equipWeapon, equipArmor, addToBag } from "@/game/core/inventory";
-import { isGoalComplete } from "@/game/core/goals";
+import { recomputeFOV, recomputeLight, scaledMonsterHp } from "@/game/core/state";
+import { equipWeapon, equipArmor, addToBag, removeOneFromBag, giveItem } from "@/game/core/inventory";
+import { isGoalComplete, goalConfigFor } from "@/game/core/goals";
 import {
   playerAttackDamage,
   monsterAttackDamage,
+  scaleEnemyDamage,
   wardMitigate,
   mitigate,
 } from "@/game/core/combat";
@@ -31,7 +32,8 @@ import type { StatusApplication } from "@/game/core/types";
 import { stepToward } from "@/game/core/map/pathfinding";
 import { monsterDef, ELITE, type EliteMod } from "@/content/monsters";
 import { classDef } from "@/content/classes";
-import { ITEMS } from "@/content/items";
+import { PETS } from "@/content/pets";
+import { ITEMS, CHEST_KEY_ID } from "@/content/items";
 import { LEVELS } from "@/content/levels";
 import { CONFIG, forageStyle } from "@/content/config";
 
@@ -125,6 +127,21 @@ function pickUp(state: GameState, events: GameEvent[]) {
       break;
     }
     case "quest": {
+      if (def.id === "q_dot") {
+        state.questProgress.dot = (state.questProgress.dot ?? 0) + 1;
+        state.items = state.items.filter((i) => i.id !== it.id);
+        events.push({ kind: "pickup" });
+        const total = state.bonusDotTotal ?? 0;
+        if (total > 0 && (state.questProgress.dot ?? 0) >= total) {
+          msg(events, "Every dot is gathered. The chest at the heart of the maze awaits.");
+        }
+        return;
+      }
+      if (def.id === CHEST_KEY_ID) {
+        addToBag(p, def.id);
+        msg(events, `You pick up the ${def.name}.`);
+        break;
+      }
       const tag = it.questTag ?? def.questTag ?? def.id;
       state.questProgress[tag] = (state.questProgress[tag] ?? 0) + 1;
       msg(events, `You recover a ${def.name}.`);
@@ -133,6 +150,10 @@ function pickUp(state: GameState, events: GameEvent[]) {
   }
 
   events.push({ kind: def.category === "coin" ? "coin" : "pickup" }); // SFX cue
+  // splash banner (same overlay as a kill) announcing what you grabbed
+  const lootName =
+    def.category === "coin" ? `${it.value ?? def.value ?? 0} Gold` : def.name;
+  events.push({ kind: "loot", name: lootName, glyph: def.glyph, color: def.color });
   state.items = state.items.filter((i) => i.id !== it.id);
 }
 
@@ -195,7 +216,10 @@ function explodeOnDeath(state: GameState, m: MonsterInstance, events: GameEvent[
   const p = state.player;
   events.push({ kind: "blast", x: m.x, y: m.y, radius: 1 });
   if (chebyshev(p.x, p.y, m.x, m.y) <= 1) {
-    const dmg = wardMitigate(p, CONFIG.eliteExplodeDamage);
+    const dmg = wardMitigate(
+      p,
+      scaleEnemyDamage(CONFIG.eliteExplodeDamage, state.enemyScale ?? 1)
+    );
     p.hp -= dmg;
     events.push({ kind: "hit", x: p.x, y: p.y });
     events.push({ kind: "damage", x: p.x, y: p.y, amount: dmg, toPlayer: true });
@@ -222,6 +246,26 @@ function awardKill(
   addDecal(state, idx(m.x, m.y, state.map.width), "blood"); // a lasting stain
   dropLoot(state, m.x, m.y, def, rng, events, em != null);
   if (em?.explodes) explodeOnDeath(state, m, events);
+  // killTarget / killCount: the way out opens on the corpse that finished the
+  // objective — same leave-prompt flow as collectX (store offers yes/no;
+  // declining means walk back onto `>` later)
+  if (!state.map.exit) {
+    const goal = goalConfigFor(state);
+    const place =
+      m.isGoalTarget ||
+      (goal.type === "killCount" && state.levelKills >= goal.count);
+    if (place) {
+      const i = idx(m.x, m.y, state.map.width);
+      state.map.tiles[i] = "exit";
+      state.map.exit = { x: m.x, y: m.y };
+    }
+  }
+  events.push({
+    kind: "kill",
+    name: em ? `${em.label} ${def.name}` : def.name,
+    glyph: def.glyph,
+    color: em ? em.color : def.color,
+  });
 }
 
 /** Roll a chance-on-hit affliction and apply it to an effects bag. */
@@ -425,6 +469,69 @@ function resolvePlayerShot(
   return true;
 }
 
+/**
+ * A companion pet leaps in front of an incoming enemy attack, soaking as much
+ * as its remaining HP allows. Returns the damage that spills over onto the
+ * player (0 if the pet fully blocked it). The pet is destroyed at 0 HP.
+ */
+function soakWithPet(state: GameState, dmg: number, events: GameEvent[]): number {
+  const pet = state.player.pet;
+  if (!pet || pet.hp <= 0 || dmg <= 0) return dmg;
+  const petDef = PETS[pet.kind];
+  const soak = Math.min(pet.hp, dmg);
+  pet.hp -= soak;
+  if (pet.hp <= 0) {
+    state.player.pet = undefined;
+    msg(events, `Your ${petDef.name} is slain shielding you!`);
+  } else {
+    msg(events, `Your ${petDef.name} takes ${soak} (${pet.hp} HP left).`);
+  }
+  return dmg - soak;
+}
+
+/**
+ * The companion pet strikes the nearest enemy in range. Called each turn for a
+ * wolf (attacksEveryTurn), or on turns the player attacked for a bunny. A pet
+ * kill counts toward goals just like the player's own (goes through awardKill).
+ */
+function petAct(
+  state: GameState,
+  playerAttacked: boolean,
+  events: GameEvent[],
+  rng: Rng
+) {
+  const pet = state.player.pet;
+  if (!pet || pet.hp <= 0) return;
+  const petDef = PETS[pet.kind];
+  if (!petDef.attacksEveryTurn && !playerAttacked) return;
+
+  const p = state.player;
+  let target: MonsterInstance | null = null;
+  let bestD = Infinity;
+  for (const m of state.monsters) {
+    const d = chebyshev(p.x, p.y, m.x, m.y);
+    if (d <= petDef.range && d < bestD) {
+      bestD = d;
+      target = m;
+    }
+  }
+  if (!target) return;
+
+  const mdef = monsterDef(target.defId);
+  target.hp -= petDef.damage;
+  events.push({ kind: "hit", x: target.x, y: target.y });
+  events.push({ kind: "damage", x: target.x, y: target.y, amount: petDef.damage, toPlayer: false });
+  if (target.hp <= 0) {
+    msg(events, `Your ${petDef.name} finishes off the ${mdef.name}!`);
+    awardKill(state, target, mdef, rng, events);
+    state.monsters = state.monsters.filter((mm) => mm.id !== target!.id);
+  } else {
+    if (mdef.behavior !== "wander" && mdef.behavior !== "erratic")
+      target.state = "chase"; // the bite alerts it
+    msg(events, `Your ${petDef.name} bites the ${mdef.name} for ${petDef.damage}.`);
+  }
+}
+
 function resolveMonsterAttack(
   state: GameState,
   m: MonsterInstance,
@@ -432,13 +539,87 @@ function resolveMonsterAttack(
   events: GameEvent[],
   rng: Rng
 ) {
-  const dmg = monsterAttackDamage(def, state.player, eliteMod(m)?.dmgBonus ?? 0);
-  state.player.hp -= dmg;
+  const dmg = monsterAttackDamage(
+    def,
+    state.player,
+    eliteMod(m)?.dmgBonus ?? 0,
+    state.enemyScale ?? 1
+  );
   events.push({ kind: "hit", x: state.player.x, y: state.player.y });
-  events.push({ kind: "damage", x: state.player.x, y: state.player.y, amount: dmg, toPlayer: true });
-  msg(events, `The ${def.name} hits you for ${dmg}.`);
+  const toPlayer = soakWithPet(state, dmg, events); // a pet takes the blow first
+  if (toPlayer <= 0) {
+    msg(events, `The ${def.name} lunges, but your companion takes the blow.`);
+    return;
+  }
+  state.player.hp -= toPlayer;
+  events.push({ kind: "damage", x: state.player.x, y: state.player.y, amount: toPlayer, toPlayer: true });
+  msg(events, `The ${def.name} hits you for ${toPlayer}.`);
   if (state.player.hp > 0)
     tryAfflict(state.player.effects, def.inflicts, rng, "You", events);
+}
+
+function hasChestKey(p: PlayerState): boolean {
+  return p.bag.some((b) => b.defId === CHEST_KEY_ID);
+}
+
+/** Bump a locked treasure chest: needs the level key; grants permanent max HP.
+ * On the bonus pac-man maze, the center chest needs every dot first. */
+function tryOpenChest(
+  state: GameState,
+  nx: number,
+  ny: number,
+  events: GameEvent[]
+): boolean {
+  if (tileAt(state.map, nx, ny) !== "chest") return false;
+  if (goalConfigFor(state).type === "bonusPacman") {
+    return tryOpenBonusChest(state, nx, ny, events);
+  }
+  if (!hasChestKey(state.player)) {
+    msg(events, "The chest is locked. You need a key.");
+    return true;
+  }
+  removeOneFromBag(state.player, CHEST_KEY_ID);
+  const bonus = CONFIG.chestMaxHpBonus;
+  state.player.maxHp += bonus;
+  state.player.hp += bonus;
+  state.map.tiles[idx(nx, ny, state.map.width)] = "floor";
+  events.push({ kind: "heal", x: nx, y: ny, amount: bonus });
+  events.push({ kind: "coin" });
+  msg(
+    events,
+    `The key turns. The chest opens — +${bonus} max health, forever.`
+  );
+  return true;
+}
+
+/** Center chest on the hidden spirit maze — opens once every dot is gathered. */
+function tryOpenBonusChest(
+  state: GameState,
+  nx: number,
+  ny: number,
+  events: GameEvent[]
+): boolean {
+  const total = state.bonusDotTotal ?? 0;
+  const have = state.questProgress.dot ?? 0;
+  if (have < total) {
+    msg(events, "The chest is sealed. Gather every dot in the maze first.");
+    return true;
+  }
+  giveItem(state.player, "w_ultimate");
+  state.questProgress.ultimate_staff = 1;
+  state.map.tiles[idx(nx, ny, state.map.width)] = "floor";
+  events.push({ kind: "pickup" });
+  events.push({
+    kind: "loot",
+    name: "The Ultimate Staff",
+    glyph: ITEMS.w_ultimate.glyph,
+    color: ITEMS.w_ultimate.color,
+  });
+  msg(
+    events,
+    "The chest opens. You claim The Ultimate Staff — it has the ability to create or destroy anything."
+  );
+  return true;
 }
 
 // ── player action ────────────────────────────────────────────────────────
@@ -484,8 +665,8 @@ function movePlayer(
       events.push({ kind: "step" });
       return true;
     }
-    // bumping a closed door swings it open (costs the turn; step through next);
-    // a cracked wall hacks at it; any other wall/water is a dead bump (no turn)
+    // bumping a locked chest (key required) or a closed door swings it open
+    if (tryOpenChest(state, nx, ny, events)) return true;
     if (tileAt(state.map, nx, ny) === "door") {
       state.map.tiles[idx(nx, ny, state.map.width)] = "doorOpen";
       events.push({ kind: "door" });
@@ -1196,11 +1377,8 @@ function rangedAttack(
   rng: Rng
 ) {
   const bonus = eliteMod(m)?.dmgBonus ?? 0;
-  const dmg = mitigate(
-    state.player,
-    Math.max(1, (def.rangedDmg ?? def.dmg) + bonus - state.player.armorReduction)
-  );
-  state.player.hp -= dmg;
+  const raw = scaleEnemyDamage((def.rangedDmg ?? def.dmg) + bonus, state.enemyScale ?? 1);
+  const dmg = mitigate(state.player, Math.max(1, raw - state.player.armorReduction));
   events.push({
     kind: "projectile",
     from: { x: m.x, y: m.y },
@@ -1208,8 +1386,14 @@ function rangedAttack(
     glyph: "•",
   });
   events.push({ kind: "hit", x: state.player.x, y: state.player.y });
-  events.push({ kind: "damage", x: state.player.x, y: state.player.y, amount: dmg, toPlayer: true });
-  msg(events, `The ${def.name} hurls a bolt for ${dmg}.`);
+  const toPlayer = soakWithPet(state, dmg, events); // a pet takes the bolt first
+  if (toPlayer <= 0) {
+    msg(events, `The ${def.name}'s bolt strikes your companion instead.`);
+    return;
+  }
+  state.player.hp -= toPlayer;
+  events.push({ kind: "damage", x: state.player.x, y: state.player.y, amount: toPlayer, toPlayer: true });
+  msg(events, `The ${def.name} hurls a bolt for ${toPlayer}.`);
   if (state.player.hp > 0)
     tryAfflict(state.player.effects, def.inflicts, rng, "You", events);
 }
@@ -1288,7 +1472,8 @@ function resolveBarrage(state: GameState, events: GameEvent[]) {
   }
   state.barrage = [];
   if (struck) {
-    const dmg = wardMitigate(p, Math.max(2, CONFIG.lich.barrageDamage - p.armorReduction));
+    const raw = scaleEnemyDamage(CONFIG.lich.barrageDamage, state.enemyScale ?? 1);
+    const dmg = wardMitigate(p, Math.max(2, raw - p.armorReduction));
     p.hp -= dmg;
     events.push({ kind: "damage", x: p.x, y: p.y, amount: dmg, toPlayer: true });
     msg(events, `Dark fire crashes down on you for ${dmg}!`);
@@ -1318,7 +1503,7 @@ function lichSummon(
       defId: chosen,
       x: s % w,
       y: Math.floor(s / w),
-      hp: mdef.maxHp,
+      hp: scaledMonsterHp(chosen, undefined, state.enemyScale ?? 1),
       state: "chase", // they rise already hunting
     });
     n++;
@@ -1528,7 +1713,7 @@ function spawnWave(state: GameState, rng: Rng, count: number, cap: number): numb
       defId: chosen,
       x,
       y,
-      hp: def.maxHp,
+      hp: scaledMonsterHp(chosen, undefined, state.enemyScale ?? 1),
       state: "chase", // they already know where you are
     });
     spawned++;
@@ -1582,9 +1767,10 @@ function advanceMonsters(state: GameState, rng: Rng, events: GameEvent[]) {
   for (const m of state.monsters.slice()) {
     if (state.player.hp <= 0) break;
     actMonster(state, m, visible, rng, events);
-    // swift elites act twice (only while alerted, so they aren't a menace at rest)
+    // swift elites AND actsTwice monsters (e.g. the Shoe-Man) act twice — but
+    // only while alerted, so they aren't a menace at rest
     if (
-      eliteMod(m)?.extraAction &&
+      (eliteMod(m)?.extraAction || monsterDef(m.defId).actsTwice) &&
       m.state === "chase" &&
       state.player.hp > 0 &&
       state.monsters.includes(m)
@@ -1600,6 +1786,18 @@ function pushLog(state: GameState, events: GameEvent[]) {
   if (state.messageLog.length > CONFIG.messageLogMax) {
     state.messageLog = state.messageLog.slice(-CONFIG.messageLogMax);
   }
+}
+
+/** On a collectX level, once every element is gathered the exit (`>`) spawns on
+ * the tile where the final element was collected — the player's current tile.
+ * (killTarget / killCount exits are placed in `awardKill` on the corpse.) No-op
+ * for other goals or if the exit already spawned. Idempotent. */
+function revealCollectExit(state: GameState): void {
+  if (goalConfigFor(state).type !== "collectX") return;
+  if (state.map.exit) return; // already spawned
+  const p = state.player;
+  state.map.exit = { x: p.x, y: p.y };
+  state.map.tiles[idx(p.x, p.y, state.map.width)] = "exit";
 }
 
 // ── the top-level turn resolution (mutates state in place) ──────────────────
@@ -1620,11 +1818,20 @@ export function resolveTurn(
   state.player.totalTurns += 1; // run stat (across all levels)
   state.turnsLeft -= 1;
 
+  // Your companion strikes: a wolf every turn, a bunny on turns you attacked
+  // (a player-dealt damage event this turn). Runs before the goal check so a
+  // pet's killing blow can finish a cull/boss objective.
+  const playerAttacked = events.some((e) => e.kind === "damage" && !e.toPlayer);
+  petAct(state, playerAttacked, events, rng);
+
   // (1) Your decisive action ends the level right here — checked BEFORE the
   // end-of-turn hazard ticks — so a goal-completing blow can't be undone by
   // your own lingering fire or a DoT ticking out on the same turn you win.
-  if (isGoalComplete(state)) {
+  // (Once the player has deferred leaving, the objective no longer auto-ends the
+  // level — they leave by stepping onto the exit, handled store-side.)
+  if (isGoalComplete(state) && !state.goalDeferred) {
     state.goalDone = true;
+    revealCollectExit(state); // collectX: light up the way out now it's gathered
     recomputeFOV(state);
     pushLog(state, events);
     return { tookTurn: true, goalComplete: true, playerDied: false, events };
@@ -1653,8 +1860,9 @@ export function resolveTurn(
 
   // (2) A tick-driven completion (e.g. a burn finished off the last enemy) —
   // you survived the ticks, so claim the win before monsters move.
-  if (isGoalComplete(state)) {
+  if (isGoalComplete(state) && !state.goalDeferred) {
     state.goalDone = true;
+    revealCollectExit(state); // collectX: light up the way out now it's gathered
     pushLog(state, events);
     return { tookTurn: true, goalComplete: true, playerDied: false, events };
   }

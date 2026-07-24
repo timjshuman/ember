@@ -36,7 +36,7 @@ export function isWalkable(map: GameMap, x: number, y: number): boolean {
  * across water and oil. */
 export function isTransparent(map: GameMap, x: number, y: number): boolean {
   const t = tileAt(map, x, y);
-  return t !== "wall" && t !== "crackedWall" && t !== "door"; // a shut door blocks sight
+  return t !== "wall" && t !== "crackedWall" && t !== "door" && t !== "chest";
 }
 
 export function chebyshev(ax: number, ay: number, bx: number, by: number): number {

@@ -22,6 +22,9 @@ export default function InventoryModal() {
           <span className="text-dim">Equipped weapon</span>
           <span className="text-right text-fg">
             ⚔ {weapon.name} <span className="text-edge">(pow {weapon.power})</span>
+            {weapon.blurb && (
+              <span className="block text-[11px] text-dim">{weapon.blurb}</span>
+            )}
           </span>
           <span className="text-dim">Equipped armor</span>
           <span className="text-right text-fg">

@@ -28,4 +28,8 @@ export type GameEvent =
   // a small heal (foraged berries / mote) — floats a green +N and plays a soft cue
   | { kind: "heal"; x: number; y: number; amount: number }
   // an expanding blast ring centered on a tile (firebomb / Ruin)
-  | { kind: "blast"; x: number; y: number; radius: number };
+  | { kind: "blast"; x: number; y: number; radius: number }
+  // a monster was slain — drives the kill splash overlay (cosmetic only)
+  | { kind: "kill"; name: string; glyph: string; color: string }
+  // the player picked up an item — drives the same splash overlay (cosmetic only)
+  | { kind: "loot"; name: string; glyph: string; color: string };

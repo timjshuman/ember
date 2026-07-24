@@ -18,21 +18,31 @@ export function goalLabel(state: GameState): string {
         sigil: "Dusk Sigils",
       };
       const name = names[goal.questTag] ?? goal.questTag;
+      if (have >= goal.count) return "Gathered! Find the way out (>)";
       return `Collect ${name} — ${have}/${goal.count}`;
     }
     case "findItem":
       return goal.questTag === "sunblade" ? "Find the Sunblade (*)" : `Find the ${goal.questTag}`;
     case "killTarget": {
       const alive = state.monsters.some((m) => m.isGoalTarget);
-      return alive ? "Slay the guardian" : "Guardian slain!";
+      return alive ? "Slay the guardian" : "Guardian slain! Find the way out (>)";
     }
     case "killCount": {
       const have = Math.min(state.levelKills, goal.count);
+      if (have >= goal.count) return "Horde culled! Find the way out (>)";
       return `Cull the horde — ${have}/${goal.count}`;
     }
     case "survive": {
       const left = Math.max(0, goal.turns - state.turnCount);
       return left > 0 ? `Hold out — ${left} turns` : "You held the line!";
+    }
+    case "bonusPacman": {
+      const total = state.bonusDotTotal ?? 0;
+      const have = Math.min(state.questProgress.dot ?? 0, total);
+      if ((state.questProgress.ultimate_staff ?? 0) >= 1)
+        return "The Ultimate Staff is yours!";
+      if (total > 0 && have >= total) return "All dots gathered! Open the chest (D)";
+      return total > 0 ? `Gather the dots — ${have}/${total}` : "Gather the dots";
     }
   }
 }
@@ -59,5 +69,7 @@ export function isGoalComplete(state: GameState): boolean {
       return state.levelKills >= goal.count;
     case "survive":
       return state.turnCount >= goal.turns;
+    case "bonusPacman":
+      return (state.questProgress.ultimate_staff ?? 0) >= 1;
   }
 }

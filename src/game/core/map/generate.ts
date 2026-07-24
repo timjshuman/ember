@@ -13,15 +13,24 @@ import { seedMapGen, mapInt, mapWeighted } from "@/game/core/rng";
 import { ALTAR_KINDS } from "@/game/core/altar";
 import { levelSeed } from "@/lib/hash";
 import { CONFIG } from "@/content/config";
-import { ITEMS } from "@/content/items";
+import { ITEMS, CHEST_KEY_ID } from "@/content/items";
 import { monsterDef, ELITE, ELITE_KINDS } from "@/content/monsters";
+import { generatePacmanLevel } from "./generatePacman";
 
 export interface LevelData {
   map: GameMap;
   monsters: MonsterInstance[];
   items: ItemInstance[];
   altars: AltarInstance[];
+  /** a wandering trader stationed on a free floor tile (bump → shop); null if
+   * no suitable spot was free */
+  trader: Pos | null;
+  /** a riddle master stationed on a free floor tile (bump → riddle); null if
+   * no suitable spot was free */
+  riddler: Pos | null;
   playerStart: Pos;
+  /** bonus pac-man level: total dot pickups placed on the map */
+  dotTotal?: number;
 }
 
 function itemIdByQuestTag(tag: string): string {
@@ -32,6 +41,10 @@ function itemIdByQuestTag(tag: string): string {
 }
 
 function buildTiles(config: LevelConfig): TileType[] {
+  if (config.generator === "pacman") {
+    // Geometry comes entirely from generatePacmanLevel.
+    return new Array(config.mapWidth * config.mapHeight).fill("wall");
+  }
   const { mapWidth: w, mapHeight: h } = config;
   const tiles: TileType[] = new Array(w * h).fill("wall");
 
@@ -429,6 +442,175 @@ function placeAltars(
   return altars;
 }
 
+/** How far a treasure chest must sit from the player→exit path (manhattan) to
+ * count as "off the beeline" — so grabbing it is a real detour, not a freebie
+ * you pass on the way out. */
+const EXIT_PATH_CLEARANCE = 3;
+
+/** The set of tiles within EXIT_PATH_CLEARANCE of the player→exit route, or null
+ * on levels with no exit tile (kill-boss / collect / survive goals). */
+function exitPathBuffer(map: GameMap, from: Pos): Set<number> | null {
+  if (!map.exit) return null;
+  const path = walkablePath(map, from, map.exit);
+  if (path.length === 0) return null;
+  const w = map.width;
+  const c = EXIT_PATH_CLEARANCE;
+  const buf = new Set<number>();
+  for (const pi of path) {
+    const bx = pi % w;
+    const by = Math.floor(pi / w);
+    for (let dy = -c; dy <= c; dy++) {
+      for (let dx = -c; dx <= c; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > c) continue;
+        const nx = bx + dx;
+        const ny = by + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= map.height) continue;
+        buf.add(ny * w + nx);
+      }
+    }
+  }
+  return buf;
+}
+
+/** Would turning tile `i` into a wall still leave every other open tile
+ * reachable from `from`? Dead-ends trivially pass; used so the chest can fall
+ * back to a non-dead-end floor (when forage/altars claimed all the dead-ends)
+ * without ever severing the map. */
+function blockingKeepsConnected(map: GameMap, i: number, from: Pos): boolean {
+  const w = map.width;
+  const h = map.height;
+  const start = idx(from.x, from.y, w);
+  if (i === start) return false;
+  let openCount = 0;
+  for (let k = 0; k < map.tiles.length; k++) if (isOpenTile(map.tiles[k])) openCount++;
+  const seen = new Uint8Array(w * h);
+  seen[start] = 1;
+  const stack = [start];
+  let reached = 1;
+  const dirs = [
+    [0, -1],
+    [0, 1],
+    [-1, 0],
+    [1, 0],
+  ];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    const cx = cur % w;
+    const cy = Math.floor(cur / w);
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const ni = ny * w + nx;
+      if (ni === i || seen[ni] || !isOpenTile(map.tiles[ni])) continue;
+      seen[ni] = 1;
+      reached++;
+      stack.push(ni);
+    }
+  }
+  return reached === openCount - 1; // reached everything except the blocked tile
+}
+
+/** One locked treasure chest + key per level. Placed after connectivity is
+ * sealed so they always sit in reachable floor. The chest prefers a true
+ * dead-end (one open neighbor) so blocking it never cuts a route, kept off the
+ * direct route to the exit (a detour, never right by the way out); if no free
+ * dead-end remains it falls back to the farthest floor that's safe to block, so
+ * a chest + key ALWAYS spawn. */
+function placeTreasureChest(
+  map: GameMap,
+  tiles: TileType[],
+  occupied: Set<number>,
+  items: ItemInstance[],
+  w: number,
+  h: number,
+  levelIndex: number,
+  playerStart: Pos
+) {
+  const deadEnds: number[] = [];
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (tiles[i] !== "floor" || occupied.has(i)) continue;
+      if (manhattan(x, y, playerStart.x, playerStart.y) <= 2) continue;
+      if (openOrthoCount(tiles, w, i) !== 1) continue;
+      deadEnds.push(i);
+    }
+  }
+  // Keep the chest off the beeline to the exit where possible (a detour, not a
+  // freebie on the way out) — but never at the cost of spawning no chest.
+  const nearExitPath = exitPathBuffer(map, playerStart);
+  const preferOffPath = (cands: number[]) => {
+    const off = nearExitPath ? cands.filter((i) => !nearExitPath.has(i)) : cands;
+    return off.length > 0 ? off : cands;
+  };
+
+  let chestIdx = -1;
+  if (deadEnds.length > 0) {
+    // Best case: a real dead-end (blocking it can't sever a route).
+    const pool = preferOffPath(deadEnds);
+    chestIdx =
+      farthestCell(pool, occupied, w, playerStart) ??
+      pool[mapInt(0, pool.length - 1)];
+  } else {
+    // Forage/altars claimed every dead-end: fall back to the farthest free
+    // floor whose blocking still leaves the whole map connected, so a chest
+    // always spawns without cutting anyone off from the exit/key.
+    const free: number[] = [];
+    for (let i = 0; i < tiles.length; i++) {
+      if (tiles[i] !== "floor" || occupied.has(i)) continue;
+      const x = i % w;
+      const y = Math.floor(i / w);
+      if (manhattan(x, y, playerStart.x, playerStart.y) <= 2) continue;
+      free.push(i);
+    }
+    const ordered = preferOffPath(free).sort(
+      (a, b) =>
+        manhattan(b % w, Math.floor(b / w), playerStart.x, playerStart.y) -
+        manhattan(a % w, Math.floor(a / w), playerStart.x, playerStart.y)
+    );
+    for (const cand of ordered) {
+      if (blockingKeepsConnected(map, cand, playerStart)) {
+        chestIdx = cand;
+        break;
+      }
+    }
+  }
+  if (chestIdx < 0) return; // truly nowhere safe to put it (shouldn't happen)
+
+  tiles[chestIdx] = "chest";
+  occupied.add(chestIdx);
+
+  const floors: number[] = [];
+  for (let i = 0; i < tiles.length; i++) {
+    if (tiles[i] === "floor" && !occupied.has(i)) floors.push(i);
+  }
+  if (floors.length === 0) {
+    tiles[chestIdx] = "floor";
+    occupied.delete(chestIdx);
+    return;
+  }
+
+  const farFrom = (x: number, y: number) =>
+    manhattan(x, y, playerStart.x, playerStart.y) >=
+    CONFIG.minSpawnDistanceFromPlayer;
+
+  const keyIdx = pickCell(floors, occupied, w, farFrom) ?? pickCell(floors, occupied, w);
+  if (keyIdx === null) {
+    tiles[chestIdx] = "floor";
+    occupied.delete(chestIdx);
+    return;
+  }
+
+  occupied.add(keyIdx);
+  items.push({
+    id: `it${levelIndex}_chestkey`,
+    defId: CHEST_KEY_ID,
+    x: keyIdx % w,
+    y: Math.floor(keyIdx / w),
+  });
+}
+
 /** A tile the player could stand on or pass through. Cracked walls count —
  * they're breakable, so a region reached only through one is still reachable. */
 function isOpenTile(t: TileType): boolean {
@@ -624,6 +806,10 @@ export function generateLevel(
   levelIndex: number,
   masterSeed: string
 ): LevelData {
+  if (config.generator === "pacman") {
+    return generatePacmanLevel(config, levelIndex);
+  }
+
   seedMapGen(levelSeed(masterSeed, levelIndex));
 
   const w = config.mapWidth;
@@ -647,7 +833,10 @@ export function generateLevel(
   const playerStart: Pos = { x: startIdx % w, y: Math.floor(startIdx / w) };
   occupied.add(startIdx);
 
-  // Exit (reachLocation goal): the floor cell farthest from the player.
+  // Exit (reachLocation goal): the floor cell farthest from the player. For
+  // collectX there is no exit up front — it spawns on the tile where the final
+  // element is gathered (see `revealCollectExit`). For killTarget / killCount,
+  // the exit opens on the death tile that finished the objective (see `awardKill`).
   if (config.goal.type === "reachLocation") {
     const exitIdx = farthestCell(floors, occupied, w, playerStart);
     if (exitIdx !== null) {
@@ -784,5 +973,30 @@ export function generateLevel(
   // No teasing dead pockets: seal every open tile the player can't reach.
   sealUnreachable(map, playerStart);
 
-  return { map, monsters, items, altars, playerStart };
+  // Optional side reward: a locked chest (far, off the exit route) + its key.
+  placeTreasureChest(map, tiles, occupied, items, w, h, levelIndex, playerStart);
+
+  // A wandering trader stationed on a random free floor tile (bump to shop).
+  // Placed LAST so it only ever takes a leftover tile — never starving the
+  // pickier chest/key placement above. Prefer a spot off the doorstep.
+  const traderIdx =
+    pickCell(floors, occupied, w, farFromPlayer) ?? pickCell(floors, occupied, w);
+  let trader: Pos | null = null;
+  if (traderIdx !== null) {
+    occupied.add(traderIdx);
+    trader = { x: traderIdx % w, y: Math.floor(traderIdx / w) };
+  }
+
+  // A riddle master on another leftover floor tile (bump → riddle offer).
+  // Placed after the trader so the two never share a tile; prefers a spot
+  // away from the doorstep, same as the trader.
+  const riddlerIdx =
+    pickCell(floors, occupied, w, farFromPlayer) ?? pickCell(floors, occupied, w);
+  let riddler: Pos | null = null;
+  if (riddlerIdx !== null) {
+    occupied.add(riddlerIdx);
+    riddler = { x: riddlerIdx % w, y: Math.floor(riddlerIdx / w) };
+  }
+
+  return { map, monsters, items, altars, trader, riddler, playerStart };
 }

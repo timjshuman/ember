@@ -2,7 +2,8 @@ import { ITEMS } from '@/content/items';
 import { LEVELS } from '@/content/levels';
 import { ELITE, MONSTERS } from '@/content/monsters';
 import type { GameEvent } from '@/game/core/events';
-import { chebyshev, idx } from '@/game/core/grid';
+import { chebyshev, idx, isWalkable } from '@/game/core/grid';
+import { PETS } from '@/content/pets';
 import { STATUS } from '@/game/core/status';
 import type {
   Biome,
@@ -20,6 +21,10 @@ import {
   FOG_DIM,
   PLAYER_COLOR,
   PLAYER_GLYPH,
+  TRADER_COLOR,
+  TRADER_GLYPH,
+  RIDDLER_COLOR,
+  RIDDLER_GLYPH,
   terrainColor,
   terrainGlyph,
 } from './tiles';
@@ -222,6 +227,11 @@ export class CanvasRenderer {
   // levels without them skip the overlay entirely
   private crackMap: GameMap | null = null;
   private crackAny = false;
+  // Shoe-Man sprite (transparent SVG outline) + a tiny tint buffer so we can
+  // recolor it to match lighting / status without mutating the source image
+  private shoeImg: HTMLImageElement | null = null;
+  private shoeReady = false;
+  private shoeTint: HTMLCanvasElement | null = null;
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -247,6 +257,20 @@ export class CanvasRenderer {
     if (!this.reduceMotion) {
       this.ambientId = requestAnimationFrame(this.ambientTick);
     }
+    this.loadShoeSprite();
+  }
+
+  /** Load the Shoe-Man outline; once ready, kick a redraw so he isn't a blank
+   * tile for a frame if the level already has him in view. */
+  private loadShoeSprite() {
+    if (typeof Image === 'undefined') return;
+    const img = new Image();
+    img.onload = () => {
+      this.shoeReady = true;
+      if (this.lastState) this.draw(this.lastState, this.targeting);
+    };
+    img.src = '/shoe-man.svg';
+    this.shoeImg = img;
   }
 
   private ambientTick = (now: number) => {
@@ -598,6 +622,50 @@ export class CanvasRenderer {
       this.display.draw(sx, sy, '‡', color, null);
     }
 
+    // the wandering trader (drawn from memory too, so you can head back to it)
+    if (state.trader) {
+      const t = state.trader;
+      const i = idx(t.x, t.y, map.width);
+      const isVis = visible.has(i);
+      if (isVis || explored.has(i)) {
+        const sx = t.x - camX;
+        const sy = t.y - camY;
+        if (sx >= 0 && sy >= 0 && sx < cols && sy < rows) {
+          const color = isVis
+            ? this.lit(
+                TRADER_COLOR,
+                chebyshev(t.x, t.y, player.x, player.y),
+                effR,
+                EDGE_MIN_ENTITY,
+              )
+            : dim(TRADER_COLOR, FOG_DIM);
+          this.display.draw(sx, sy, TRADER_GLYPH, color, null);
+        }
+      }
+    }
+
+    // the riddle master (drawn from memory too, so you can head back to it)
+    if (state.riddler) {
+      const r = state.riddler;
+      const i = idx(r.x, r.y, map.width);
+      const isVis = visible.has(i);
+      if (isVis || explored.has(i)) {
+        const sx = r.x - camX;
+        const sy = r.y - camY;
+        if (sx >= 0 && sy >= 0 && sx < cols && sy < rows) {
+          const color = isVis
+            ? this.lit(
+                RIDDLER_COLOR,
+                chebyshev(r.x, r.y, player.x, player.y),
+                effR,
+                EDGE_MIN_ENTITY,
+              )
+            : dim(RIDDLER_COLOR, FOG_DIM);
+          this.display.draw(sx, sy, RIDDLER_GLYPH, color, null);
+        }
+      }
+    }
+
     // items (only where currently visible)
     for (const it of state.items) {
       if (!visible.has(idx(it.x, it.y, map.width))) continue;
@@ -614,13 +682,15 @@ export class CanvasRenderer {
       this.display.draw(sx, sy, def.glyph, color, null);
     }
 
-    // monsters (only where currently visible)
+    // monsters (only where currently visible) — Shoe-Man is drawn as a sprite
+    // on the overlay instead of a glyph (see paintShoeMen)
     for (const m of state.monsters) {
       if (!visible.has(idx(m.x, m.y, map.width))) continue;
       const sx = m.x - camX;
       const sy = m.y - camY;
       if (sx < 0 || sy < 0 || sx >= cols || sy >= rows) continue;
       const def = MONSTERS[m.defId];
+      if (m.defId === 'shoe_man') continue; // sprite on the overlay
       // debuff tint wins (so poison/burn still read); else elites glow their
       // champion color; else the monster's own color
       const baseColor =
@@ -632,6 +702,34 @@ export class CanvasRenderer {
         EDGE_MIN_ENTITY,
       );
       this.display.draw(sx, sy, def.glyph, color, null);
+    }
+
+    // companion pet: drawn on a free, visible tile beside the player so it
+    // reads as accompanying them (purely cosmetic — the pet has no real tile)
+    const pet = player.pet;
+    if (pet && pet.hp > 0) {
+      const petDef = PETS[pet.kind];
+      const taken = new Set(state.monsters.map((m) => idx(m.x, m.y, map.width)));
+      const around = [
+        [0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1],
+      ];
+      for (const [dx, dy] of around) {
+        const px = player.x + dx;
+        const py = player.y + dy;
+        const i = idx(px, py, map.width);
+        if (!visible.has(i) || !isWalkable(map, px, py) || taken.has(i)) continue;
+        const sx = px - camX;
+        const sy = py - camY;
+        if (sx < 0 || sy < 0 || sx >= cols || sy >= rows) continue;
+        const color = this.lit(
+          petDef.color,
+          chebyshev(px, py, player.x, player.y),
+          effR,
+          EDGE_MIN_ENTITY,
+        );
+        this.display.draw(sx, sy, petDef.glyph, color, null);
+        break;
+      }
     }
 
     // player (always drawn; camera guarantees it's on-screen) — glyph takes on
@@ -652,7 +750,8 @@ export class CanvasRenderer {
    * each frame and kept aligned/scrolled with the base:
    *   1. a soft warm torch-glow around the player + pools cast by fire tiles
    *      (additive light — softens the hard per-cell falloff), then
-   *   2. cracked-wall knockout fissures in the background color (see below).
+   *   2. cracked-wall knockout fissures in the background color (see below),
+   *   3. Shoe-Man outline sprites (after the FOV clip so they stay sharp).
    */
   private paintOverlay(
     state: GameState,
@@ -738,6 +837,66 @@ export class CanvasRenderer {
           drawFissure(ctx, sx * cw, sy * ch, cw, ch, i);
         }
       }
+    }
+
+    // 3) Shoe-Man outline sprites (skip the glyph; draw a tinted SVG in-tile)
+    this.paintShoeMen(ctx, state, camX, camY, effR, visible, cw, ch);
+  }
+
+  /** Draw each visible Shoe-Man as a tinted shoe-outline sprite sized to the
+   * cell (with a little inset so it doesn't touch the tile edges). */
+  private paintShoeMen(
+    ctx: CanvasRenderingContext2D,
+    state: GameState,
+    camX: number,
+    camY: number,
+    effR: number,
+    visible: Set<number>,
+    cw: number,
+    ch: number,
+  ) {
+    if (!this.shoeReady || !this.shoeImg) return;
+    const { map, player } = state;
+    const size = Math.floor(Math.min(cw, ch) * 0.82);
+    if (size < 4) return;
+    // reuse one offscreen buffer to recolor the white SVG stroke
+    let tint = this.shoeTint;
+    if (!tint) {
+      tint = document.createElement('canvas');
+      this.shoeTint = tint;
+    }
+    if (tint.width !== size || tint.height !== size) {
+      tint.width = size;
+      tint.height = size;
+    }
+    const tctx = tint.getContext('2d');
+    if (!tctx) return;
+
+    for (const m of state.monsters) {
+      if (m.defId !== 'shoe_man') continue;
+      if (!visible.has(idx(m.x, m.y, map.width))) continue;
+      const sx = m.x - camX;
+      const sy = m.y - camY;
+      if (sx < 0 || sy < 0 || sx >= this.cols || sy >= this.rows) continue;
+      const def = MONSTERS.shoe_man;
+      const baseColor =
+        statusTint(m.effects) ?? (m.elite ? ELITE[m.elite].color : def.color);
+      const color = this.lit(
+        baseColor,
+        chebyshev(m.x, m.y, player.x, player.y),
+        effR,
+        EDGE_MIN_ENTITY,
+      );
+      tctx.clearRect(0, 0, size, size);
+      tctx.globalCompositeOperation = 'source-over';
+      tctx.drawImage(this.shoeImg, 0, 0, size, size);
+      tctx.globalCompositeOperation = 'source-in';
+      tctx.fillStyle = color;
+      tctx.fillRect(0, 0, size, size);
+      tctx.globalCompositeOperation = 'source-over';
+      const dx = sx * cw + (cw - size) / 2;
+      const dy = sy * ch + (ch - size) / 2;
+      ctx.drawImage(tint, dx, dy);
     }
   }
 

@@ -2,7 +2,7 @@
 
 import { gameStore, useGameStore } from "@/store/gameStore";
 import { GAMEOVER } from "@/content/ascii";
-import { LEVELS } from "@/content/levels";
+import { LEVELS, isBonusLevel } from "@/content/levels";
 import { MenuButton } from "@/components/ui/MenuButton";
 import { CinematicTitle } from "@/components/ui/CinematicTitle";
 import { Prose } from "@/components/ui/Prose";
@@ -22,8 +22,9 @@ export default function GameOver() {
       {game && (
         <div className="narr-rise" style={{ animationDelay: "320ms" }}>
           <p className="text-balance text-xs text-dim">
-            You fell in Level {game.currentLevel + 1}:{" "}
-            {LEVELS[game.currentLevel].title}.
+            {isBonusLevel(game.currentLevel)
+              ? "The spirits claim you in the hidden maze."
+              : `You fell in Level ${game.currentLevel + 1}: ${LEVELS[game.currentLevel].title}.`}
           </p>
         </div>
       )}

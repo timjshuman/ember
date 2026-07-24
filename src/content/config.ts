@@ -26,6 +26,8 @@ export const CONFIG = {
   sneakMultiplier: 2,
   /** damage a volatile elite's death-burst deals to an adjacent player */
   eliteExplodeDamage: 6,
+  /** champion replay after the secret maze: enemy HP + damage multiplier */
+  championEnemyScale: 2,
   /** melee bumps needed to smash open a cracked wall (knockback breaks instantly) */
   crackedWallToughness: 4,
   /** cap on persistent floor decals per level (drops oldest beyond this) */
@@ -88,6 +90,8 @@ export const CONFIG = {
   blinkRange: 5,
   /** how long a status debuff lasts when applied by a fire tile (burn refresh) */
   fireBurnDuration: 2,
+  /** permanent max-HP granted when a level's treasure chest is unlocked */
+  chestMaxHpBonus: 2,
   /** lingering fire tiles left by a thrown firebomb */
   fire: {
     /** turns a fire tile keeps burning */
@@ -98,7 +102,7 @@ export const CONFIG = {
   /** localStorage key for the single autosave slot */
   saveKey: "emberofdawn:save:v1",
   /** bump content version to invalidate incompatible saves */
-  contentVersion: "16",
+  contentVersion: "26",
 };
 
 /** Forage flavor + heal for a biome: outdoor growth vs. deeper arcane motes. */
